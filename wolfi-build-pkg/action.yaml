@@ -43,7 +43,7 @@ runs:
   using: 'composite'
 
   steps:
-    - uses: chainguard-dev/actions/melange-build-pkg@c66754a60e304cf975e46082140547262fbe76f4 # v1.8.4
+    - uses: chainguard-dev/actions/melange-build-pkg@66cc166db82dbe7322a81f751e1208ec9ce7d96b # v1.8.5
       with:
         config: ${{ inputs.package-name }}.yaml
         archs: ${{ inputs.archs }}
