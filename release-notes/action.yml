@@ -128,7 +128,7 @@ runs:
         fi
 
     # Configure signed commits
-    - uses: chainguard-dev/actions/setup-gitsign@c66754a60e304cf975e46082140547262fbe76f4 # v1.8.4
+    - uses: chainguard-dev/actions/setup-gitsign@66cc166db82dbe7322a81f751e1208ec9ce7d96b # v1.8.5
       if: ${{ steps.create_pr.outputs.create_pr == 'true' }}
 
     # gh pr create does not cover what we rely on here: creating/updating the

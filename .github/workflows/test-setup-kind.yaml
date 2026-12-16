@@ -151,7 +151,7 @@ jobs:
 
     - name: Collect diagnostics
       if: ${{ failure() }}
-      uses: chainguard-dev/actions/kind-diag@c66754a60e304cf975e46082140547262fbe76f4 # v1.8.4
+      uses: chainguard-dev/actions/kind-diag@66cc166db82dbe7322a81f751e1208ec9ce7d96b # v1.8.5
       with:
         artifact-name: logs.${{ matrix.k8s-version }}
 
@@ -230,7 +230,7 @@ jobs:
 
     - name: Collect diagnostics
       if: ${{ failure() }}
-      uses: chainguard-dev/actions/kind-diag@c66754a60e304cf975e46082140547262fbe76f4 # v1.8.4
+      uses: chainguard-dev/actions/kind-diag@66cc166db82dbe7322a81f751e1208ec9ce7d96b # v1.8.5
       with:
         artifact-name: logs.knative-latest
 
@@ -304,7 +304,7 @@ jobs:
 
     - name: Collect diagnostics
       if: ${{ failure() }}
-      uses: chainguard-dev/actions/kind-diag@c66754a60e304cf975e46082140547262fbe76f4 # v1.8.4
+      uses: chainguard-dev/actions/kind-diag@66cc166db82dbe7322a81f751e1208ec9ce7d96b # v1.8.5
       with:
         artifact-name: logs.kvm-available
 
@@ -369,6 +369,6 @@ jobs:
 
     - name: Collect diagnostics
       if: ${{ failure() }}
-      uses: chainguard-dev/actions/kind-diag@c66754a60e304cf975e46082140547262fbe76f4 # v1.8.4
+      uses: chainguard-dev/actions/kind-diag@66cc166db82dbe7322a81f751e1208ec9ce7d96b # v1.8.5
       with:
         artifact-name: logs.kvm-unavailable
