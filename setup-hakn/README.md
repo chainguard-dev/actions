@@ -13,6 +13,9 @@ This action installs chainguard-dev/hakn Knative into the current kubectl contex
     # istio-version is the version of Istio to install.
     # (defaults to 1.17.5)
     istio-version: 1.17.5
+    # istio-hub is the registry to pull Istio images from.
+    # (defaults to docker.io/istio)
+    istio-hub: docker.io/istio
     # Serving Features is the encoded JSON containing the features to enable
     # in this installation of Knative Serving.
     # For example, {"kubernetes.podspec-fieldref":"enabled"}.
