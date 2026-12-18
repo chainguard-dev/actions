@@ -45863,7 +45863,7 @@ function dumpCollectorLogs(logPath) {
   }
 }
 
-//#region src/export/AggregationTemporality.ts
+// src/export/AggregationTemporality.ts
 /**
 * AggregationTemporality indicates the way additive quantities are expressed.
 */
@@ -45873,7 +45873,7 @@ let AggregationTemporality = /* @__PURE__ */ function(AggregationTemporality) {
 	return AggregationTemporality;
 }({});
 
-//#region src/export/MetricData.ts
+// src/export/MetricData.ts
 /**
 * Supported types of metric instruments.
 */
@@ -45915,726 +45915,6 @@ let DataPointType = /* @__PURE__ */ function(DataPointType) {
 	DataPointType[DataPointType["SUM"] = 3] = "SUM";
 	return DataPointType;
 }({});
-
-//#region src/utils.ts
-/**
-* Converting the unordered attributes into unique identifier string.
-* @param attributes user provided unordered Attributes.
-*/
-function hashAttributes(attributes) {
-	let keys = Object.keys(attributes);
-	if (keys.length === 0) return "";
-	keys = keys.sort();
-	return JSON.stringify(keys.map((key) => [key, attributes[key]]));
-}
-/**
-* Converting the instrumentation scope object to a unique identifier string.
-* @param instrumentationScope
-*/
-function instrumentationScopeId(instrumentationScope) {
-	return `${instrumentationScope.name}:${instrumentationScope.version ?? ""}:${instrumentationScope.schemaUrl ?? ""}`;
-}
-/**
-* Error that is thrown on timeouts.
-*/
-var TimeoutError = class TimeoutError extends Error {
-	constructor(message) {
-		super(message);
-		Object.setPrototypeOf(this, TimeoutError.prototype);
-	}
-};
-/**
-* Adds a timeout to a promise and rejects if the specified timeout has elapsed. Also rejects if the specified promise
-* rejects, and resolves if the specified promise resolves.
-*
-* <p> NOTE: this operation will continue even after it throws a {@link TimeoutError}.
-*
-* @param promise promise to use with timeout.
-* @param timeout the timeout in milliseconds until the returned promise is rejected.
-*/
-function callWithTimeout(promise, timeout) {
-	let timeoutHandle;
-	const timeoutPromise = new Promise(function timeoutFunction(_resolve, reject) {
-		timeoutHandle = setTimeout(function timeoutHandler() {
-			reject(new TimeoutError("Operation timed out."));
-		}, timeout);
-	});
-	return Promise.race([promise, timeoutPromise]).then((result) => {
-		clearTimeout(timeoutHandle);
-		return result;
-	}, (reason) => {
-		clearTimeout(timeoutHandle);
-		throw reason;
-	});
-}
-function setEquals(lhs, rhs) {
-	if (lhs.size !== rhs.size) return false;
-	for (const item of lhs) if (!rhs.has(item)) return false;
-	return true;
-}
-/**
-* Binary search the sorted array to the find upper bound for the value.
-* @param arr
-* @param value
-* @returns
-*/
-function binarySearchUB(arr, value) {
-	let lo = 0;
-	let hi = arr.length - 1;
-	let ret = arr.length;
-	while (hi >= lo) {
-		const mid = lo + Math.trunc((hi - lo) / 2);
-		if (arr[mid] < value) lo = mid + 1;
-		else {
-			ret = mid;
-			hi = mid - 1;
-		}
-	}
-	return ret;
-}
-function equalsCaseInsensitive(lhs, rhs) {
-	return lhs.toLowerCase() === rhs.toLowerCase();
-}
-
-//#region src/aggregator/Drop.ts
-/** Basic aggregator for None which keeps no recorded value. */
-var DropAggregator = class {
-	kind = 0;
-	createAccumulation() {}
-	merge(_previous, _delta) {}
-	diff(_previous, _current) {}
-	toMetricData(_descriptor, _aggregationTemporality, _accumulationByAttributes, _endTime) {}
-};
-
-//#region src/aggregator/Histogram.ts
-function createNewEmptyCheckpoint(boundaries) {
-	const counts = boundaries.map(() => 0);
-	counts.push(0);
-	return {
-		buckets: {
-			boundaries,
-			counts
-		},
-		sum: 0,
-		count: 0,
-		hasMinMax: false,
-		min: Infinity,
-		max: -Infinity
-	};
-}
-var HistogramAccumulation = class {
-	startTime;
-	_boundaries;
-	_recordMinMax;
-	_current;
-	constructor(startTime, boundaries, recordMinMax = true, current = createNewEmptyCheckpoint(boundaries)) {
-		this.startTime = startTime;
-		this._boundaries = boundaries;
-		this._recordMinMax = recordMinMax;
-		this._current = current;
-	}
-	record(value) {
-		if (Number.isNaN(value)) return;
-		this._current.count += 1;
-		this._current.sum += value;
-		if (this._recordMinMax) {
-			this._current.min = Math.min(value, this._current.min);
-			this._current.max = Math.max(value, this._current.max);
-			this._current.hasMinMax = true;
-		}
-		const idx = binarySearchUB(this._boundaries, value);
-		this._current.buckets.counts[idx] += 1;
-	}
-	setStartTime(startTime) {
-		this.startTime = startTime;
-	}
-	toPointValue() {
-		return this._current;
-	}
-};
-/**
-* Basic aggregator which observes events and counts them in pre-defined buckets
-* and provides the total sum and count of all observations.
-*/
-var HistogramAggregator = class {
-	kind = 3;
-	_boundaries;
-	_recordMinMax;
-	/**
-	* @param _boundaries sorted upper bounds of recorded values.
-	* @param _recordMinMax If set to true, min and max will be recorded. Otherwise, min and max will not be recorded.
-	*/
-	constructor(boundaries, recordMinMax) {
-		this._boundaries = boundaries;
-		this._recordMinMax = recordMinMax;
-	}
-	createAccumulation(startTime) {
-		return new HistogramAccumulation(startTime, this._boundaries, this._recordMinMax);
-	}
-	/**
-	* Return the result of the merge of two histogram accumulations. As long as one Aggregator
-	* instance produces all Accumulations with constant boundaries we don't need to worry about
-	* merging accumulations with different boundaries.
-	*/
-	merge(previous, delta) {
-		const previousValue = previous.toPointValue();
-		const deltaValue = delta.toPointValue();
-		const previousCounts = previousValue.buckets.counts;
-		const deltaCounts = deltaValue.buckets.counts;
-		const mergedCounts = new Array(previousCounts.length);
-		for (let idx = 0; idx < previousCounts.length; idx++) mergedCounts[idx] = previousCounts[idx] + deltaCounts[idx];
-		let min = Infinity;
-		let max = -Infinity;
-		if (this._recordMinMax) {
-			if (previousValue.hasMinMax && deltaValue.hasMinMax) {
-				min = Math.min(previousValue.min, deltaValue.min);
-				max = Math.max(previousValue.max, deltaValue.max);
-			} else if (previousValue.hasMinMax) {
-				min = previousValue.min;
-				max = previousValue.max;
-			} else if (deltaValue.hasMinMax) {
-				min = deltaValue.min;
-				max = deltaValue.max;
-			}
-		}
-		return new HistogramAccumulation(previous.startTime, previousValue.buckets.boundaries, this._recordMinMax, {
-			buckets: {
-				boundaries: previousValue.buckets.boundaries,
-				counts: mergedCounts
-			},
-			count: previousValue.count + deltaValue.count,
-			sum: previousValue.sum + deltaValue.sum,
-			hasMinMax: this._recordMinMax && (previousValue.hasMinMax || deltaValue.hasMinMax),
-			min,
-			max
-		});
-	}
-	/**
-	* Returns a new DELTA aggregation by comparing two cumulative measurements.
-	*/
-	diff(previous, current) {
-		const previousValue = previous.toPointValue();
-		const currentValue = current.toPointValue();
-		const previousCounts = previousValue.buckets.counts;
-		const currentCounts = currentValue.buckets.counts;
-		const diffedCounts = new Array(previousCounts.length);
-		for (let idx = 0; idx < previousCounts.length; idx++) diffedCounts[idx] = currentCounts[idx] - previousCounts[idx];
-		return new HistogramAccumulation(current.startTime, previousValue.buckets.boundaries, this._recordMinMax, {
-			buckets: {
-				boundaries: previousValue.buckets.boundaries,
-				counts: diffedCounts
-			},
-			count: currentValue.count - previousValue.count,
-			sum: currentValue.sum - previousValue.sum,
-			hasMinMax: false,
-			min: Infinity,
-			max: -Infinity
-		});
-	}
-	toMetricData(descriptor, aggregationTemporality, accumulationByAttributes, endTime) {
-		return {
-			descriptor,
-			aggregationTemporality,
-			dataPointType: 0,
-			dataPoints: accumulationByAttributes.map(([attributes, accumulation]) => {
-				const pointValue = accumulation.toPointValue();
-				const allowsNegativeValues = descriptor.type === "GAUGE" || descriptor.type === "UP_DOWN_COUNTER" || descriptor.type === "OBSERVABLE_GAUGE" || descriptor.type === "OBSERVABLE_UP_DOWN_COUNTER";
-				return {
-					attributes,
-					startTime: accumulation.startTime,
-					endTime,
-					value: {
-						min: pointValue.hasMinMax ? pointValue.min : void 0,
-						max: pointValue.hasMinMax ? pointValue.max : void 0,
-						sum: !allowsNegativeValues ? pointValue.sum : void 0,
-						buckets: pointValue.buckets,
-						count: pointValue.count
-					}
-				};
-			})
-		};
-	}
-};
-
-//#region src/aggregator/exponential-histogram/Buckets.ts
-var Buckets = class Buckets {
-	backing;
-	indexBase;
-	indexStart;
-	indexEnd;
-	/**
-	* The term index refers to the number of the exponential histogram bucket
-	* used to determine its boundaries. The lower boundary of a bucket is
-	* determined by base ** index and the upper boundary of a bucket is
-	* determined by base ** (index + 1). index values are signed to account
-	* for values less than or equal to 1.
-	*
-	* indexBase is the index of the 0th position in the
-	* backing array, i.e., backing[0] is the count
-	* in the bucket with index `indexBase`.
-	*
-	* indexStart is the smallest index value represented
-	* in the backing array.
-	*
-	* indexEnd is the largest index value represented in
-	* the backing array.
-	*/
-	constructor(backing = new BucketsBacking(), indexBase = 0, indexStart = 0, indexEnd = 0) {
-		this.backing = backing;
-		this.indexBase = indexBase;
-		this.indexStart = indexStart;
-		this.indexEnd = indexEnd;
-	}
-	/**
-	* Offset is the bucket index of the smallest entry in the counts array
-	* @returns {number}
-	*/
-	get offset() {
-		return this.indexStart;
-	}
-	/**
-	* Buckets is a view into the backing array.
-	* @returns {number}
-	*/
-	get length() {
-		if (this.backing.length === 0) return 0;
-		if (this.indexEnd === this.indexStart && this.at(0) === 0) return 0;
-		return this.indexEnd - this.indexStart + 1;
-	}
-	/**
-	* An array of counts, where count[i] carries the count
-	* of the bucket at index (offset+i).  count[i] is the count of
-	* values greater than base^(offset+i) and less than or equal to
-	* base^(offset+i+1).
-	* @returns {number} The logical counts based on the backing array
-	*/
-	counts() {
-		return Array.from({ length: this.length }, (_, i) => this.at(i));
-	}
-	/**
-	* At returns the count of the bucket at a position in the logical
-	* array of counts.
-	* @param position
-	* @returns {number}
-	*/
-	at(position) {
-		const bias = this.indexBase - this.indexStart;
-		if (position < bias) position += this.backing.length;
-		position -= bias;
-		return this.backing.countAt(position);
-	}
-	/**
-	* incrementBucket increments the backing array index by `increment`
-	* @param bucketIndex
-	* @param increment
-	*/
-	incrementBucket(bucketIndex, increment) {
-		this.backing.increment(bucketIndex, increment);
-	}
-	/**
-	* decrementBucket decrements the backing array index by `decrement`
-	* if decrement is greater than the current value, it's set to 0.
-	* @param bucketIndex
-	* @param decrement
-	*/
-	decrementBucket(bucketIndex, decrement) {
-		this.backing.decrement(bucketIndex, decrement);
-	}
-	/**
-	* trim removes leading and / or trailing zero buckets (which can occur
-	* after diffing two histos) and rotates the backing array so that the
-	* smallest non-zero index is in the 0th position of the backing array
-	*/
-	trim() {
-		for (let i = 0; i < this.length; i++) if (this.at(i) !== 0) {
-			this.indexStart += i;
-			break;
-		} else if (i === this.length - 1) {
-			this.indexStart = this.indexEnd = this.indexBase = 0;
-			return;
-		}
-		for (let i = this.length - 1; i >= 0; i--) if (this.at(i) !== 0) {
-			this.indexEnd -= this.length - i - 1;
-			break;
-		}
-		this._rotate();
-	}
-	/**
-	* downscale first rotates, then collapses 2**`by`-to-1 buckets.
-	* @param by
-	*/
-	downscale(by) {
-		this._rotate();
-		const size = 1 + this.indexEnd - this.indexStart;
-		const each = 1 << by;
-		let inpos = 0;
-		let outpos = 0;
-		for (let pos = this.indexStart; pos <= this.indexEnd;) {
-			let mod = pos % each;
-			if (mod < 0) mod += each;
-			for (let i = mod; i < each && inpos < size; i++) {
-				this._relocateBucket(outpos, inpos);
-				inpos++;
-				pos++;
-			}
-			outpos++;
-		}
-		this.indexStart >>= by;
-		this.indexEnd >>= by;
-		this.indexBase = this.indexStart;
-	}
-	/**
-	* Clone returns a deep copy of Buckets
-	* @returns {Buckets}
-	*/
-	clone() {
-		return new Buckets(this.backing.clone(), this.indexBase, this.indexStart, this.indexEnd);
-	}
-	/**
-	* _rotate shifts the backing array contents so that indexStart ==
-	* indexBase to simplify the downscale logic.
-	*/
-	_rotate() {
-		const bias = this.indexBase - this.indexStart;
-		if (bias === 0) return;
-		else if (bias > 0) {
-			this.backing.reverse(0, this.backing.length);
-			this.backing.reverse(0, bias);
-			this.backing.reverse(bias, this.backing.length);
-		} else {
-			this.backing.reverse(0, this.backing.length);
-			this.backing.reverse(0, this.backing.length + bias);
-		}
-		this.indexBase = this.indexStart;
-	}
-	/**
-	* _relocateBucket adds the count in counts[src] to counts[dest] and
-	* resets count[src] to zero.
-	*/
-	_relocateBucket(dest, src) {
-		if (dest === src) return;
-		this.incrementBucket(dest, this.backing.emptyBucket(src));
-	}
-};
-/**
-* BucketsBacking holds the raw buckets and some utility methods to
-* manage them.
-*/
-var BucketsBacking = class BucketsBacking {
-	_counts;
-	constructor(counts = [0]) {
-		this._counts = counts;
-	}
-	/**
-	* length returns the physical size of the backing array, which
-	* is >= buckets.length()
-	*/
-	get length() {
-		return this._counts.length;
-	}
-	/**
-	* countAt returns the count in a specific bucket
-	*/
-	countAt(pos) {
-		return this._counts[pos];
-	}
-	/**
-	* growTo grows a backing array and copies old entries
-	* into their correct new positions.
-	*/
-	growTo(newSize, oldPositiveLimit, newPositiveLimit) {
-		const tmp = new Array(newSize).fill(0);
-		tmp.splice(newPositiveLimit, this._counts.length - oldPositiveLimit, ...this._counts.slice(oldPositiveLimit));
-		tmp.splice(0, oldPositiveLimit, ...this._counts.slice(0, oldPositiveLimit));
-		this._counts = tmp;
-	}
-	/**
-	* reverse the items in the backing array in the range [from, limit).
-	*/
-	reverse(from, limit) {
-		const num = Math.floor((from + limit) / 2) - from;
-		for (let i = 0; i < num; i++) {
-			const tmp = this._counts[from + i];
-			this._counts[from + i] = this._counts[limit - i - 1];
-			this._counts[limit - i - 1] = tmp;
-		}
-	}
-	/**
-	* emptyBucket empties the count from a bucket, for
-	* moving into another.
-	*/
-	emptyBucket(src) {
-		const tmp = this._counts[src];
-		this._counts[src] = 0;
-		return tmp;
-	}
-	/**
-	* increments a bucket by `increment`
-	*/
-	increment(bucketIndex, increment) {
-		this._counts[bucketIndex] += increment;
-	}
-	/**
-	* decrements a bucket by `decrement`
-	*/
-	decrement(bucketIndex, decrement) {
-		if (this._counts[bucketIndex] >= decrement) this._counts[bucketIndex] -= decrement;
-		else this._counts[bucketIndex] = 0;
-	}
-	/**
-	* clone returns a deep copy of BucketsBacking
-	*/
-	clone() {
-		return new BucketsBacking([...this._counts]);
-	}
-};
-
-//#region src/aggregator/exponential-histogram/util.ts
-/**
-* Note: other languages provide this as a built in function. This is
-* a naive, but functionally correct implementation. This is used sparingly,
-* when creating a new mapping in a running application.
-*
-* ldexp returns frac × 2**exp. With the following special cases:
-*   ldexp(±0, exp) = ±0
-*   ldexp(±Inf, exp) = ±Inf
-*   ldexp(NaN, exp) = NaN
-* @param frac
-* @param exp
-* @returns {number}
-*/
-function ldexp(frac, exp) {
-	if (frac === 0 || frac === Number.POSITIVE_INFINITY || frac === Number.NEGATIVE_INFINITY || Number.isNaN(frac)) return frac;
-	return frac * Math.pow(2, exp);
-}
-/**
-* Computes the next power of two that is greater than or equal to v.
-* This implementation more efficient than, but functionally equivalent
-* to Math.pow(2, Math.ceil(Math.log(x)/Math.log(2))).
-* @param v
-* @returns {number}
-*/
-function nextGreaterSquare(v) {
-	v--;
-	v |= v >> 1;
-	v |= v >> 2;
-	v |= v >> 4;
-	v |= v >> 8;
-	v |= v >> 16;
-	v++;
-	return v;
-}
-
-//#region src/aggregator/exponential-histogram/mapping/types.ts
-var MappingError = class extends Error {};
-
-//#region src/aggregator/exponential-histogram/mapping/ieee754.ts
-/**
-* The functions and constants in this file allow us to interact
-* with the internal representation of an IEEE 64-bit floating point
-* number. We need to work with all 64-bits, thus, care needs to be
-* taken when working with Javascript's bitwise operators (<<, >>, &,
-* |, etc) as they truncate operands to 32-bits. In order to work around
-* this we work with the 64-bits as two 32-bit halves and perform bitwise
-* operations on each half independently.
-*/
-/**
-* EXPONENT_MASK is set to 1 for the hi 32-bits of an IEEE 754
-* floating point exponent: 0x7ff00000.
-*/
-const EXPONENT_MASK = 2146435072;
-/**
-* SIGNIFICAND_MASK is the mask for the significand portion of the hi 32-bits
-* of an IEEE 754 double-precision floating-point value: 0xfffff
-*/
-const SIGNIFICAND_MASK = 1048575;
-/**
-* EXPONENT_BIAS is the exponent bias specified for encoding
-* the IEEE 754 double-precision floating point exponent: 1023
-*/
-const EXPONENT_BIAS = 1023;
-/**
-* MIN_NORMAL_EXPONENT is the minimum exponent of a normalized
-* floating point: -1022.
-*/
-const MIN_NORMAL_EXPONENT = -1022;
-/**
-* MAX_NORMAL_EXPONENT is the maximum exponent of a normalized
-* floating point: 1023.
-*/
-const MAX_NORMAL_EXPONENT = EXPONENT_BIAS;
-/**
-* MIN_VALUE is the smallest normal number
-*/
-const MIN_VALUE = Math.pow(2, -1022);
-const dv = /* @__PURE__ */ new DataView(/* @__PURE__ */ new ArrayBuffer(8));
-/**
-* floatBits writes value into the shared buffer and returns its two 32-bit
-* halves.
-* @param {number} value - the floating point number to read
-* @returns {{hi: number, lo: number}} the high and low 32-bit halves
-*/
-function floatBits(value) {
-	dv.setFloat64(0, value);
-	return {
-		hi: dv.getUint32(0),
-		lo: dv.getUint32(4)
-	};
-}
-/**
-* getNormalBase2 extracts the normalized base-2 fractional exponent.
-* This returns k for the equation f x 2**k where f is
-* in the range [1, 2).  Note that this function is not called for
-* subnormal numbers.
-* @param {number} value - the value to determine normalized base-2 fractional
-*    exponent for
-* @returns {number} the normalized base-2 exponent
-*/
-function getNormalBase2(value) {
-	const { hi } = floatBits(value);
-	return ((hi & EXPONENT_MASK) >> 20) - EXPONENT_BIAS;
-}
-/**
-* isPowerOfTwo reports whether value is an exact power of two, e.g. its 52-bit
-* significand is all zeros. Only valid for positive, finite values.
-* @param {number} value - the floating point number to test
-* @returns {boolean} true if value is an exact power of two
-*/
-function isPowerOfTwo(value) {
-	const { hi, lo } = floatBits(value);
-	return (hi & SIGNIFICAND_MASK) === 0 && lo === 0;
-}
-
-//#region src/aggregator/exponential-histogram/mapping/ExponentMapping.ts
-/**
-* ExponentMapping implements exponential mapping functions for
-* scales <=0. For scales > 0 LogarithmMapping should be used.
-*/
-var ExponentMapping = class {
-	_shift;
-	constructor(scale) {
-		this._shift = -scale;
-	}
-	/**
-	* Maps positive floating point values to indexes corresponding to scale
-	* @param value
-	* @returns {number} index for provided value at the current scale
-	*/
-	mapToIndex(value) {
-		if (value < MIN_VALUE) return this._minNormalLowerBoundaryIndex();
-		return getNormalBase2(value) + (isPowerOfTwo(value) ? -1 : 0) >> this._shift;
-	}
-	/**
-	* Returns the lower bucket boundary for the given index for scale
-	*
-	* @param index
-	* @returns {number}
-	*/
-	lowerBoundary(index) {
-		const minIndex = this._minNormalLowerBoundaryIndex();
-		if (index < minIndex) throw new MappingError(`underflow: ${index} is < minimum lower boundary: ${minIndex}`);
-		const maxIndex = this._maxNormalLowerBoundaryIndex();
-		if (index > maxIndex) throw new MappingError(`overflow: ${index} is > maximum lower boundary: ${maxIndex}`);
-		return ldexp(1, index << this._shift);
-	}
-	/**
-	* The scale used by this mapping
-	* @returns {number}
-	*/
-	get scale() {
-		if (this._shift === 0) return 0;
-		return -this._shift;
-	}
-	_minNormalLowerBoundaryIndex() {
-		let index = MIN_NORMAL_EXPONENT >> this._shift;
-		if (this._shift < 2) index--;
-		return index;
-	}
-	_maxNormalLowerBoundaryIndex() {
-		return MAX_NORMAL_EXPONENT >> this._shift;
-	}
-};
-
-//#region src/aggregator/exponential-histogram/mapping/LogarithmMapping.ts
-/**
-* LogarithmMapping implements exponential mapping functions for scale > 0.
-* For scales <= 0 the exponent mapping should be used.
-*/
-var LogarithmMapping = class {
-	_scale;
-	_scaleFactor;
-	_inverseFactor;
-	constructor(scale) {
-		this._scale = scale;
-		this._scaleFactor = ldexp(Math.LOG2E, scale);
-		this._inverseFactor = ldexp(Math.LN2, -scale);
-	}
-	/**
-	* Maps positive floating point values to indexes corresponding to scale
-	* @param value
-	* @returns {number} index for provided value at the current scale
-	*/
-	mapToIndex(value) {
-		if (value <= MIN_VALUE) return this._minNormalLowerBoundaryIndex() - 1;
-		if (isPowerOfTwo(value)) return (getNormalBase2(value) << this._scale) - 1;
-		const index = Math.floor(Math.log(value) * this._scaleFactor);
-		const maxIndex = this._maxNormalLowerBoundaryIndex();
-		if (index >= maxIndex) return maxIndex;
-		return index;
-	}
-	/**
-	* Returns the lower bucket boundary for the given index for scale
-	*
-	* @param index
-	* @returns {number}
-	*/
-	lowerBoundary(index) {
-		const maxIndex = this._maxNormalLowerBoundaryIndex();
-		if (index >= maxIndex) {
-			if (index === maxIndex) return 2 * Math.exp((index - (1 << this._scale)) / this._scaleFactor);
-			throw new MappingError(`overflow: ${index} is > maximum lower boundary: ${maxIndex}`);
-		}
-		const minIndex = this._minNormalLowerBoundaryIndex();
-		if (index <= minIndex) {
-			if (index === minIndex) return MIN_VALUE;
-			else if (index === minIndex - 1) return Math.exp((index + (1 << this._scale)) / this._scaleFactor) / 2;
-			throw new MappingError(`overflow: ${index} is < minimum lower boundary: ${minIndex}`);
-		}
-		return Math.exp(index * this._inverseFactor);
-	}
-	/**
-	* The scale used by this mapping
-	* @returns {number}
-	*/
-	get scale() {
-		return this._scale;
-	}
-	_minNormalLowerBoundaryIndex() {
-		return MIN_NORMAL_EXPONENT << this._scale;
-	}
-	_maxNormalLowerBoundaryIndex() {
-		return (MAX_NORMAL_EXPONENT + 1 << this._scale) - 1;
-	}
-};
-
-//#region src/aggregator/exponential-histogram/mapping/getMapping.ts
-const MIN_SCALE = -10;
-const MAX_SCALE$1 = 20;
-const PREBUILT_MAPPINGS = Array.from({ length: 31 }, (_, i) => {
-	if (i > 10) return new LogarithmMapping(i - 10);
-	return new ExponentMapping(i - 10);
-});
-/**
-* getMapping returns an appropriate mapping for the given scale. For scales -10
-* to 0 the underlying type will be ExponentMapping. For scales 1 to 20 the
-* underlying type will be LogarithmMapping.
-* @param scale a number in the range [-10, 20]
-* @returns {Mapping}
-*/
-function getMapping(scale) {
-	if (scale > MAX_SCALE$1 || scale < MIN_SCALE) throw new MappingError(`expected scale >= ${MIN_SCALE} && <= ${MAX_SCALE$1}, got: ${scale}`);
-	return PREBUILT_MAPPINGS[scale + 10];
-}
 
 //#region src/version.ts
 const VERSION$4 = "1.10.0";
@@ -47761,9 +47041,1557 @@ var TraceAPI = class TraceAPI {
 */
 const trace = TraceAPI.getInstance();
 
-//#region src/aggregator/ExponentialHistogram.ts
+// src/utils.ts
+/**
+* Converting the unordered attributes into unique identifier string.
+* @param attributes user provided unordered Attributes.
+*/
+function hashAttributes(attributes) {
+	let keys = Object.keys(attributes);
+	if (keys.length === 0) return "";
+	keys = keys.sort();
+	return JSON.stringify(keys.map((key) => [key, attributes[key]]));
+}
+/**
+* Converting the instrumentation scope object to a unique identifier string.
+* @param instrumentationScope
+*/
+function instrumentationScopeId(instrumentationScope) {
+	return `${instrumentationScope.name}:${instrumentationScope.version ?? ""}:${instrumentationScope.schemaUrl ?? ""}`;
+}
+/**
+* Error that is thrown on timeouts.
+*/
+var TimeoutError = class TimeoutError extends Error {
+	constructor(message) {
+		super(message);
+		Object.setPrototypeOf(this, TimeoutError.prototype);
+	}
+};
+/**
+* Adds a timeout to a promise and rejects if the specified timeout has elapsed. Also rejects if the specified promise
+* rejects, and resolves if the specified promise resolves.
+*
+* <p> NOTE: this operation will continue even after it throws a {@link TimeoutError}.
+*
+* @param promise promise to use with timeout.
+* @param timeout the timeout in milliseconds until the returned promise is rejected.
+*/
+function callWithTimeout(promise, timeout) {
+	let timeoutHandle;
+	const timeoutPromise = new Promise(function timeoutFunction(_resolve, reject) {
+		timeoutHandle = setTimeout(function timeoutHandler() {
+			reject(new TimeoutError("Operation timed out."));
+		}, timeout);
+	});
+	return Promise.race([promise, timeoutPromise]).then((result) => {
+		clearTimeout(timeoutHandle);
+		return result;
+	}, (reason) => {
+		clearTimeout(timeoutHandle);
+		throw reason;
+	});
+}
+function setEquals(lhs, rhs) {
+	if (lhs.size !== rhs.size) return false;
+	for (const item of lhs) if (!rhs.has(item)) return false;
+	return true;
+}
+/**
+* Binary search the sorted array to the find upper bound for the value.
+* @param arr
+* @param value
+* @returns
+*/
+function binarySearchUB(arr, value) {
+	let lo = 0;
+	let hi = arr.length - 1;
+	let ret = arr.length;
+	while (hi >= lo) {
+		const mid = lo + Math.trunc((hi - lo) / 2);
+		if (arr[mid] < value) lo = mid + 1;
+		else {
+			ret = mid;
+			hi = mid - 1;
+		}
+	}
+	return ret;
+}
+function equalsCaseInsensitive(lhs, rhs) {
+	return lhs.toLowerCase() === rhs.toLowerCase();
+}
+
+// src/aggregator/Sum.ts
+var SumAccumulation = class {
+	startTime;
+	monotonic;
+	_current;
+	reset;
+	constructor(startTime, monotonic, current = 0, reset = false) {
+		this.startTime = startTime;
+		this.monotonic = monotonic;
+		this._current = current;
+		this.reset = reset;
+	}
+	record(value) {
+		if (this.monotonic && value < 0) return;
+		this._current += value;
+	}
+	setStartTime(startTime) {
+		this.startTime = startTime;
+	}
+	toPointValue() {
+		return this._current;
+	}
+};
+/** Basic aggregator which calculates a Sum from individual measurements. */
+var SumAggregator = class {
+	kind = 1;
+	monotonic;
+	constructor(monotonic) {
+		this.monotonic = monotonic;
+	}
+	createAccumulation(startTime) {
+		return new SumAccumulation(startTime, this.monotonic);
+	}
+	/**
+	* Returns the result of the merge of the given accumulations.
+	*/
+	merge(previous, delta) {
+		const prevPv = previous.toPointValue();
+		const deltaPv = delta.toPointValue();
+		if (delta.reset) return new SumAccumulation(delta.startTime, this.monotonic, deltaPv, delta.reset);
+		return new SumAccumulation(previous.startTime, this.monotonic, prevPv + deltaPv);
+	}
+	/**
+	* Returns a new DELTA aggregation by comparing two cumulative measurements.
+	*/
+	diff(previous, current) {
+		const prevPv = previous.toPointValue();
+		const currPv = current.toPointValue();
+		/**
+		* If the SumAggregator is a monotonic one and the previous point value is
+		* greater than the current one, a reset is deemed to be happened.
+		* Return the current point value to prevent the value from been reset.
+		*/
+		if (this.monotonic && prevPv > currPv) return new SumAccumulation(current.startTime, this.monotonic, currPv, true);
+		return new SumAccumulation(current.startTime, this.monotonic, currPv - prevPv);
+	}
+	toMetricData(descriptor, aggregationTemporality, accumulationByAttributes, endTime) {
+		return {
+			descriptor,
+			aggregationTemporality,
+			dataPointType: 3,
+			dataPoints: accumulationByAttributes.map(([attributes, accumulation]) => {
+				return {
+					attributes,
+					startTime: accumulation.startTime,
+					endTime,
+					value: accumulation.toPointValue()
+				};
+			}),
+			isMonotonic: this.monotonic
+		};
+	}
+};
+
+// src/aggregator/Drop.ts
+/** Basic aggregator for None which keeps no recorded value. */
+var DropAggregator = class {
+	kind = 0;
+	createAccumulation() {}
+	merge(_previous, _delta) {}
+	diff(_previous, _current) {}
+	toMetricData(_descriptor, _aggregationTemporality, _accumulationByAttributes, _endTime) {}
+};
+
+// src/trace/suppress-tracing.ts
+const SUPPRESS_TRACING_KEY = createContextKey("OpenTelemetry SDK Context Key SUPPRESS_TRACING");
+function suppressTracing(context) {
+	return context.setValue(SUPPRESS_TRACING_KEY, true);
+}
+function isTracingSuppressed(context) {
+	return context.getValue(SUPPRESS_TRACING_KEY) === true;
+}
+
+function decodeIfEncoded(value) {
+	return value.indexOf("%") === -1 ? value : decodeURIComponent(value);
+}
+function parsePairKeyValue(entry) {
+	if (!entry) return;
+	const metadataSeparatorIndex = entry.indexOf(";");
+	const keyPairPart = metadataSeparatorIndex === -1 ? entry : entry.substring(0, metadataSeparatorIndex);
+	const separatorIndex = keyPairPart.indexOf("=");
+	if (separatorIndex <= 0) return;
+	const rawKey = keyPairPart.substring(0, separatorIndex).trim();
+	const rawValue = keyPairPart.substring(separatorIndex + 1).trim();
+	if (!rawKey || !rawValue) return;
+	let key;
+	let value;
+	try {
+		key = decodeIfEncoded(rawKey);
+		value = decodeIfEncoded(rawValue);
+	} catch {
+		return;
+	}
+	let metadata;
+	if (metadataSeparatorIndex !== -1 && metadataSeparatorIndex < entry.length - 1) {
+		const metadataString = entry.substring(metadataSeparatorIndex + 1);
+		metadata = baggageEntryMetadataFromString(metadataString);
+	}
+	return {
+		key,
+		value,
+		metadata
+	};
+}
+/**
+* Parse a string serialized in the baggage HTTP Format (without metadata):
+* https://github.com/w3c/baggage/blob/master/baggage/HTTP_HEADER_FORMAT.md
+*/
+function parseKeyPairsIntoRecord(value) {
+	const result = {};
+	if (typeof value === "string" && value.length > 0) value.split(",").forEach((entry) => {
+		const keyPair = parsePairKeyValue(entry);
+		if (keyPair !== void 0 && keyPair.value.length > 0) result[keyPair.key] = keyPair.value;
+	});
+	return result;
+}
+
+// src/common/attributes.ts
+let AddAttributeDecision = /* @__PURE__ */ function(AddAttributeDecision) {
+	AddAttributeDecision[AddAttributeDecision["DROP_UNDEFINED"] = 0] = "DROP_UNDEFINED";
+	AddAttributeDecision[AddAttributeDecision["DROP_INVALID"] = 1] = "DROP_INVALID";
+	AddAttributeDecision[AddAttributeDecision["DROP_LIMIT_REACHED"] = 2] = "DROP_LIMIT_REACHED";
+	AddAttributeDecision[AddAttributeDecision["ADD_NEW"] = 3] = "ADD_NEW";
+	AddAttributeDecision[AddAttributeDecision["ADD_OVERWRITE_EXISTING"] = 4] = "ADD_OVERWRITE_EXISTING";
+	return AddAttributeDecision;
+}({});
+/**
+* The maximum depth of nested arrays and maps in an attribute value. Depth
+* starts at 1 for the top-level attribute value and increments when descending
+* into array elements or map values. Array or map values deeper than the limit
+* are replaced with an empty value (`null`).
+*/
+const ATTRIBUTE_VALUE_DEPTH_LIMIT = 64;
+/**
+* Maybe add the `key`/`val` attribute to the given `attributes`.
+* - "Maybe" because this ensures the `key` is valid (the string is not empty),
+*   the `val` is an accepted spec AnyValue type (see `isAnyValue` below),
+*   and the attribute does not need to be dropped because of a count limit.
+*   Note that the TypeScript `AnyValue` type is *looser* than the spec
+*   `AnyValue`.
+* - This also applies attribute count and value length limits.
+* - This returns an `AddAttributeDecision` enum value indicating whether,
+*   why, and how the attribute was added. This can be relevant for the
+*   caller updating metrics (e.g. `droppedAttributesCount`).
+*/
+function maybeAddAttribute(opts) {
+	return maybeAddAttributeInternal(opts, isAnyValue);
+}
+function maybeAddAttributeInternal(opts, isValidValue) {
+	if (opts.value === void 0) return 0;
+	if (opts.key.length === 0) {
+		diag.warn(`Invalid attribute key: ${opts.key}`);
+		return 1;
+	}
+	const isNewKey = !Object.hasOwn(opts.attributes, opts.key);
+	if (isNewKey && opts.currentAttributesCount >= opts.limits.attributeCountLimit) return 2;
+	const value = opts.value;
+	let attributeValueLengthLimit = opts.limits.attributeValueLengthLimit;
+	if (attributeValueLengthLimit > 0 && (typeof value === "number" || typeof value === "boolean" || typeof value === "string" && value.length <= attributeValueLengthLimit)) {
+		opts.attributes[opts.key] = value;
+		return isNewKey ? 3 : 4;
+	}
+	if (!isValidValue(value)) {
+		diag.warn(`Invalid attribute value set for key: ${opts.key}`);
+		return 1;
+	}
+	if (attributeValueLengthLimit <= 0) {
+		diag.warn(`Invalid attributeValueLengthLimit: must be positive, got ${attributeValueLengthLimit} (ignoring)`);
+		attributeValueLengthLimit = 1e400;
+	}
+	opts.attributes[opts.key] = copyAndTruncAnyValue(opts.value, attributeValueLengthLimit);
+	if (isNewKey) return 3;
+	return 4;
+}
+/**
+* Clean a given set of attributes.
+* - `undefined` values, at the top-level and properties of nested objects,
+*   are silently dropped
+* - invalid attribute value types are removed, with a warning
+* - attribute count and value length *limits* are applied
+*
+* The call signature is meant to make it ergonomic for creating SDK things
+* that take `attributes` and `droppedAttributesCount` arguments, e.g.:
+*    this.links({
+*      context: opts.context,
+*      ...cleanAttributes(opts.attributes, attributeLimits)
+*    });
+*
+* If the given `inAttributes` is undefined, then the properties in the
+* return value will be undefined.
+*/
+function cleanAttributes(inAttributes, limits) {
+	return cleanAttributesInternal(inAttributes, limits, isAnyValue);
+}
+/**
+* A version of `cleanAttributes` that limits allowed attribute value types to
+* "simple" types (`SimpleAttributeValue`).
+*/
+function cleanSimpleAttributes(inAttributes, limits) {
+	return cleanAttributesInternal(inAttributes, limits, isSimpleAttributeValue);
+}
+function cleanAttributesInternal(inAttributes, limits, isValidValue) {
+	if (typeof inAttributes !== "object" || inAttributes == null) return {};
+	const attributes = {};
+	let droppedAttributesCount = 0;
+	let attributeValueLengthLimit = limits.attributeValueLengthLimit;
+	if (attributeValueLengthLimit <= 0) {
+		diag.warn(`Invalid attributeValueLengthLimit: must be positive, got ${attributeValueLengthLimit} (ignoring)`);
+		attributeValueLengthLimit = 1e400;
+	}
+	let count = 0;
+	const obj = inAttributes;
+	const keys = Object.keys(obj);
+	for (let i = 0; i < keys.length; i++) {
+		const key = keys[i];
+		const val = obj[key];
+		if (val === void 0) continue;
+		if (count >= limits.attributeCountLimit) {
+			droppedAttributesCount++;
+			continue;
+		}
+		if (key.length === 0) {
+			diag.warn(`Invalid attribute key: ${key}`);
+			droppedAttributesCount++;
+			continue;
+		}
+		if (typeof val === "number" || typeof val === "boolean" || typeof val === "string" && val.length <= attributeValueLengthLimit) {
+			attributes[key] = val;
+			count++;
+			continue;
+		}
+		if (!isValidValue(val)) {
+			diag.warn(`Invalid attribute value set for key: ${key}`);
+			droppedAttributesCount++;
+			continue;
+		}
+		attributes[key] = copyAndTruncAnyValue(val, attributeValueLengthLimit);
+		count++;
+	}
+	return {
+		attributes,
+		droppedAttributesCount
+	};
+}
+/**
+* Returns true iff the given value is a supported AnyValue per
+* https://opentelemetry.io/docs/specs/otel/common/#anyvalue
+*
+* - Primitives/scalars: string, boolean, number
+*   (Note that this *excludes* BigInt and Symbol)
+* - Byte arrays (Uint8Array, Buffer)
+* - Arrays of AnyValue (heterogeneous arrays allowed)
+* - Maps from string to AnyValue (nested objects)
+* - Empty values (null)
+*
+* Notes:
+* - `undefined` is *not* considered an AnyValue.
+*
+* @param val
+* @returns true if the value is a valid AnyValue, false otherwise
+*/
+function isAnyValue(val) {
+	switch (typeof val) {
+		case "string":
+		case "number":
+		case "boolean": return true;
+		case "object": return isAnyValueInternal(val, /* @__PURE__ */ new WeakSet(), 1);
+		default: return false;
+	}
+}
+function isAnyValueInternal(val, visited, depth) {
+	switch (typeof val) {
+		case "undefined":
+		case "bigint":
+		case "symbol":
+		case "function": return false;
+		case "string":
+		case "number":
+		case "boolean": return true;
+		case "object": break;
+		default: return false;
+	}
+	if (val === null) return true;
+	if (val instanceof Uint8Array) return true;
+	if (depth > ATTRIBUTE_VALUE_DEPTH_LIMIT) return true;
+	if (visited.has(val)) return false;
+	visited.add(val);
+	const isValid = isAnyValueObject(val, visited, depth);
+	visited.delete(val);
+	return isValid;
+}
+function isAnyValueObject(val, visited, depth) {
+	if (Array.isArray(val)) {
+		for (const item of val) if (item !== void 0 && !isAnyValueInternal(item, visited, depth + 1)) return false;
+		return true;
+	}
+	const obj = val;
+	if (obj.constructor !== Object && obj.constructor !== void 0) return false;
+	for (const k of Object.keys(obj)) {
+		const v = obj[k];
+		if (v !== void 0 && !isAnyValueInternal(v, visited, depth + 1)) return false;
+	}
+	return true;
+}
+/**
+* Attribute value length limiting/truncation per:
+* https://opentelemetry.io/docs/specs/otel/common/#attribute-limits
+*
+* For arrays and objects, this also returns a deep copy to avoid mutating data
+* passed in by calling code. Arrays and objects nested deeper than
+* `ATTRIBUTE_VALUE_DEPTH_LIMIT` are replaced with an empty value (`null`).
+*
+* @param {AnyValue} val - The attribute value. We are assuming this has
+*    already been guarded by `isAnyValue`. This filters out non-plain objects,
+*    like RegExp & Date, and circular references.
+* @param {number} limit - The attribute value length limit.
+* @param {number} depth - The depth of `val` in the attribute value, starting
+*    at 1 for the attribute value itself.
+*/
+function copyAndTruncAnyValue(val, limit, depth = 1) {
+	switch (typeof val) {
+		case "number":
+		case "boolean":
+		case "undefined":
+		case "bigint":
+		case "symbol":
+		case "function": return val;
+		case "string": if (val.length <= limit) return val;
+		else return val.substring(0, limit);
+		case "object": break;
+		default: return val;
+	}
+	if (val === null) return val;
+	if (val instanceof Uint8Array) {
+		if (val.length <= limit) return val;
+		else return val.slice(0, limit);
+	}
+	if (depth > ATTRIBUTE_VALUE_DEPTH_LIMIT) return null;
+	if (Array.isArray(val)) return val.map((elem) => copyAndTruncAnyValue(elem, limit, depth + 1));
+	const truncObj = {};
+	const obj = val;
+	for (const k of Object.keys(obj)) if (obj[k] !== void 0) truncObj[k] = copyAndTruncAnyValue(obj[k], limit, depth + 1);
+	return truncObj;
+}
+function isSimpleAttributeValue(val) {
+	if (Array.isArray(val)) return isHomogeneousAttributeValueArray(val);
+	return isValidPrimitiveAttributeValueType(typeof val);
+}
+function isHomogeneousAttributeValueArray(arr) {
+	let type;
+	for (const element of arr) {
+		if (element == null) continue;
+		const elementType = typeof element;
+		if (elementType === type) continue;
+		if (!type) {
+			if (isValidPrimitiveAttributeValueType(elementType)) {
+				type = elementType;
+				continue;
+			}
+			return false;
+		}
+		return false;
+	}
+	return true;
+}
+function isValidPrimitiveAttributeValueType(valType) {
+	switch (valType) {
+		case "number":
+		case "boolean":
+		case "string": return true;
+	}
+	return false;
+}
+
+// src/common/logging-error-handler.ts
+/**
+* Returns a function that logs an error using the provided logger, or a
+* console logger if one was not provided.
+*/
+function loggingErrorHandler() {
+	return (ex) => {
+		diag.error(stringifyException(ex));
+	};
+}
+/**
+* Converts an exception into a string representation
+* @param {Exception} ex
+*/
+function stringifyException(ex) {
+	if (typeof ex === "string") return ex;
+	else return JSON.stringify(flattenException(ex));
+}
+/**
+* Flattens an exception into key-value pairs by traversing the prototype chain
+* and coercing values to strings. Duplicate properties will not be overwritten;
+* the first insert wins.
+*/
+function flattenException(ex) {
+	const result = {};
+	let current = ex;
+	while (current !== null) {
+		Object.getOwnPropertyNames(current).forEach((propertyName) => {
+			if (result[propertyName]) return;
+			const value = current[propertyName];
+			if (value) result[propertyName] = String(value);
+		});
+		current = Object.getPrototypeOf(current);
+	}
+	return result;
+}
+
+// src/common/global-error-handler.ts
+/** The global error handler delegate */
+let delegateHandler = loggingErrorHandler();
+/**
+* Return the global error handler
+* @param {Exception} ex
+*/
+function globalErrorHandler(ex) {
+	try {
+		delegateHandler(ex);
+	} catch {}
+}
+
+// src/common/time.ts
+const NANOSECOND_DIGITS = 9;
+const MILLISECONDS_TO_NANOSECONDS = Math.pow(10, 6);
+const SECOND_TO_NANOSECONDS = Math.pow(10, NANOSECOND_DIGITS);
+/**
+* Converts a number of milliseconds from epoch to HrTime([seconds, remainder in nanoseconds]).
+* @param epochMillis
+*/
+function millisToHrTime(epochMillis) {
+	const epochSeconds = epochMillis / 1e3;
+	return [Math.trunc(epochSeconds), Math.round(epochMillis % 1e3 * MILLISECONDS_TO_NANOSECONDS)];
+}
+/**
+* Returns an hrtime calculated via performance component.
+* @param performanceNow
+*/
+function hrTime(performanceNow) {
+	return addHrTimes(millisToHrTime(performance.timeOrigin), millisToHrTime(typeof performanceNow === "number" ? performanceNow : performance.now()));
+}
+/**
+* Returns a duration of two hrTime.
+* @param startTime
+* @param endTime
+*/
+function hrTimeDuration(startTime, endTime) {
+	let seconds = endTime[0] - startTime[0];
+	let nanos = endTime[1] - startTime[1];
+	if (nanos < 0) {
+		seconds -= 1;
+		nanos += SECOND_TO_NANOSECONDS;
+	}
+	return [seconds, nanos];
+}
+/**
+* Convert hrTime to nanoseconds.
+* @param time
+*/
+function hrTimeToNanoseconds(time) {
+	return time[0] * SECOND_TO_NANOSECONDS + time[1];
+}
+/**
+* Convert hrTime to microseconds.
+* @param time
+*/
+function hrTimeToMicroseconds(time) {
+	return time[0] * 1e6 + time[1] / 1e3;
+}
+/**
+* Convert hrTime to milliseconds.
+* @param time
+*/
+function hrTimeToMilliseconds(time) {
+	return time[0] * 1e3 + time[1] / 1e6;
+}
+/**
+* Convert hrTime to seconds.
+* @param time
+*/
+function hrTimeToSeconds(time) {
+	return time[0] + time[1] / SECOND_TO_NANOSECONDS;
+}
+/**
+* check if time is HrTime
+* @param value
+*/
+function isTimeInputHrTime(value) {
+	return Array.isArray(value) && value.length === 2 && typeof value[0] === "number" && typeof value[1] === "number";
+}
+/**
+* check if input value is a correct types.TimeInput
+* @param value
+*/
+function isTimeInput(value) {
+	return isTimeInputHrTime(value) || typeof value === "number" || value instanceof Date;
+}
+/**
+* Given 2 HrTime formatted times, return their sum as an HrTime.
+*/
+function addHrTimes(time1, time2) {
+	const out = [time1[0] + time2[0], time1[1] + time2[1]];
+	if (out[1] >= SECOND_TO_NANOSECONDS) {
+		out[1] -= SECOND_TO_NANOSECONDS;
+		out[0] += 1;
+	}
+	return out;
+}
+
+// src/ExportResult.ts
+let ExportResultCode = /* @__PURE__ */ function(ExportResultCode) {
+	ExportResultCode[ExportResultCode["SUCCESS"] = 0] = "SUCCESS";
+	ExportResultCode[ExportResultCode["FAILED"] = 1] = "FAILED";
+	return ExportResultCode;
+}({});
+
+// src/platform/node/environment.ts
+/**
+* Retrieves a number from an environment variable.
+* - Returns `undefined` if the environment variable is empty, unset, contains only whitespace, or is not a number.
+* - Returns a number in all other cases.
+*
+* @param {string} key - The name of the environment variable to retrieve.
+* @returns {number | undefined} - The number value or `undefined`.
+*/
+function getNumberFromEnv(key) {
+	const raw = process.env[key];
+	if (raw == null || raw.trim() === "") return;
+	const value = Number(raw);
+	if (isNaN(value)) {
+		diag.warn(`Unknown value ${inspect(raw)} for ${key}, expected a number, using defaults`);
+		return;
+	}
+	return value;
+}
+/**
+* Retrieves a string from an environment variable.
+* - Returns `undefined` if the environment variable is empty, unset, or contains only whitespace.
+*
+* @param {string} key - The name of the environment variable to retrieve.
+* @returns {string | undefined} - The string value or `undefined`.
+*/
+function getStringFromEnv(key) {
+	const raw = process.env[key];
+	if (raw == null || raw.trim() === "") return;
+	return raw;
+}
+
+// src/version.ts
+const VERSION$3 = "3.2.0";
+
+//#region src/stable_attributes.ts
+/**
+* ASP.NET Core exception middleware handling result.
+*
+* @example handled
+* @example unhandled
+*/
+/**
+* Describes a class of error the operation ended with.
+*
+* @example timeout
+* @example java.net.UnknownHostException
+* @example server_certificate_invalid
+* @example 500
+*
+* @note The `error.type` **SHOULD** be predictable, and **SHOULD** have low cardinality.
+*
+* When `error.type` is set to a type (e.g., an exception type), its
+* canonical class name identifying the type within the artifact **SHOULD** be used.
+*
+* If the recorded error type is a wrapper that is not meaningful for
+* failure classification, instrumentation **MAY** use the type of the inner
+* error instead. For example, in Go, errors created with `fmt.Errorf`
+* using `%w` **MAY** be unwrapped when the wrapper type does not help
+* classify the failure.
+*
+* Instrumentations **SHOULD** document the list of errors they report.
+*
+* The cardinality of `error.type` within one instrumentation library **SHOULD** be low.
+* Telemetry consumers that aggregate data from multiple instrumentation libraries and applications
+* should be prepared for `error.type` to have high cardinality at query time when no
+* additional filters are applied.
+*
+* If the operation has completed successfully, instrumentations **SHOULD NOT** set `error.type`.
+*
+* If a specific domain defines its own set of error identifiers (such as HTTP or RPC status codes),
+* it's **RECOMMENDED** to:
+*
+*   - Use a domain-specific attribute
+*   - Set `error.type` to capture all errors, regardless of whether they are defined within the domain-specific set or not.
+*/
+const ATTR_ERROR_TYPE$2 = "error.type";
+/**
+* The exception message.
+*
+* @example Division by zero
+* @example Can't convert 'int' object to str implicitly
+*
+* @note > [!WARNING]
+*
+* > This attribute may contain sensitive information.
+*/
+const ATTR_EXCEPTION_MESSAGE = "exception.message";
+/**
+* A stacktrace as a string in the natural representation for the language runtime. The representation is to be determined and documented by each language SIG.
+*
+* @example "Exception in thread "main" java.lang.RuntimeException: Test exception\\n at com.example.GenerateTrace.methodB(GenerateTrace.java:13)\\n at com.example.GenerateTrace.methodA(GenerateTrace.java:9)\\n at com.example.GenerateTrace.main(GenerateTrace.java:5)\\n"
+*/
+const ATTR_EXCEPTION_STACKTRACE = "exception.stacktrace";
+/**
+* The type of the exception (its fully-qualified class name, if applicable). The dynamic type of the exception should be preferred over the static type in languages that support it.
+*
+* @example java.net.ConnectException
+* @example OSError
+*
+* @note If the recorded exception type is a wrapper that is not meaningful for
+* failure classification, instrumentation **MAY** use the type of the inner
+* exception instead. For example, in Go, errors created with `fmt.Errorf`
+* using `%w` **MAY** be unwrapped when the wrapper type does not help
+* classify the failure.
+*/
+const ATTR_EXCEPTION_TYPE = "exception.type";
+/**
+* Logical name of the service.
+*
+* @example shoppingcart
+*
+* @note **MUST** be the same for all instances of horizontally scaled services. If the value was not specified, SDKs **MUST** fallback to `unknown_service:` concatenated with the process executable name, e.g. `unknown_service:bash`. If the process executable name is not available, the value **MUST** be set to `unknown_service`.
+* The process executable name is the name of the process executable, the same value as described by the [`process.executable.name`](process.md) resource attribute.
+*/
+const ATTR_SERVICE_NAME = "service.name";
+/**
+* The language of the telemetry SDK.
+*/
+const ATTR_TELEMETRY_SDK_LANGUAGE = "telemetry.sdk.language";
+/**
+* Enum value "nodejs" for attribute {@link ATTR_TELEMETRY_SDK_LANGUAGE}.
+*
+* [Node.js](https://opentelemetry.io/docs/languages/js/)
+*/
+const TELEMETRY_SDK_LANGUAGE_VALUE_NODEJS = "nodejs";
+/**
+* The name of the telemetry SDK as defined above.
+*
+* @example opentelemetry
+*
+* @note The OpenTelemetry SDK **MUST** set the `telemetry.sdk.name` attribute to `opentelemetry`.
+* If another SDK, like a fork or a vendor-provided implementation, is used, this SDK **MUST** set the
+* `telemetry.sdk.name` attribute to the fully-qualified class or module name of this SDK's main entry point
+* or another suitable identifier depending on the language.
+* The identifier `opentelemetry` is reserved and **MUST NOT** be used in this case.
+* All custom identifiers **SHOULD** be stable across different versions of an implementation.
+*/
+const ATTR_TELEMETRY_SDK_NAME = "telemetry.sdk.name";
+/**
+* The version string of the telemetry SDK.
+*
+* @example 1.2.3
+*/
+const ATTR_TELEMETRY_SDK_VERSION = "telemetry.sdk.version";
+
+// src/semconv.ts
+/**
+* The name of the runtime of this process.
+*
+* @example OpenJDK Runtime Environment
+*
+* @experimental This attribute is experimental and is subject to breaking changes in minor releases of `@opentelemetry/semantic-conventions`.
+*/
+const ATTR_PROCESS_RUNTIME_NAME = "process.runtime.name";
+
+// src/platform/node/sdk-info.ts
+/** Constants describing the SDK in use */
+const SDK_INFO = {
+	[ATTR_TELEMETRY_SDK_NAME]: "opentelemetry",
+	[ATTR_PROCESS_RUNTIME_NAME]: "node",
+	[ATTR_TELEMETRY_SDK_LANGUAGE]: TELEMETRY_SDK_LANGUAGE_VALUE_NODEJS,
+	[ATTR_TELEMETRY_SDK_VERSION]: VERSION$3
+};
+
+// src/utils/promise.ts
+var Deferred = class {
+	_promise;
+	_resolve;
+	_reject;
+	constructor() {
+		this._promise = new Promise((resolve, reject) => {
+			this._resolve = resolve;
+			this._reject = reject;
+		});
+	}
+	get promise() {
+		return this._promise;
+	}
+	resolve(val) {
+		this._resolve(val);
+	}
+	reject(err) {
+		this._reject(err);
+	}
+};
+
+// src/utils/callback.ts
+/**
+* Bind the callback and only invoke the callback once regardless how many times `BindOnceFuture.call` is invoked.
+*/
+var BindOnceFuture = class {
+	_isCalled = false;
+	_deferred = new Deferred();
+	_callback;
+	_that;
+	constructor(callback, that) {
+		this._callback = callback;
+		this._that = that;
+	}
+	get isCalled() {
+		return this._isCalled;
+	}
+	get promise() {
+		return this._deferred.promise;
+	}
+	call(...args) {
+		if (!this._isCalled) {
+			this._isCalled = true;
+			try {
+				Promise.resolve(this._callback.call(this._that, ...args)).then((val) => this._deferred.resolve(val), (err) => this._deferred.reject(err));
+			} catch (err) {
+				this._deferred.reject(err);
+			}
+		}
+		return this._deferred.promise;
+	}
+};
+
+// src/internal/exporter.ts
+/**
+* @internal
+* Shared functionality used by Exporters while exporting data, including suppression of Traces.
+*/
+function _export(exporter, arg) {
+	return new Promise((resolve) => {
+		context.with(suppressTracing(context.active()), () => {
+			exporter.export(arg, resolve);
+		});
+	});
+}
+
+// src/index.ts
+const internal = { _export };
+
+// src/aggregator/LastValue.ts
+var LastValueAccumulation = class {
+	startTime;
+	_current;
+	sampleTime;
+	constructor(startTime, current = 0, sampleTime = [0, 0]) {
+		this.startTime = startTime;
+		this._current = current;
+		this.sampleTime = sampleTime;
+	}
+	record(value) {
+		this._current = value;
+		this.sampleTime = millisToHrTime(Date.now());
+	}
+	setStartTime(startTime) {
+		this.startTime = startTime;
+	}
+	toPointValue() {
+		return this._current;
+	}
+};
+/** Basic aggregator which calculates a LastValue from individual measurements. */
+var LastValueAggregator = class {
+	kind = 2;
+	createAccumulation(startTime) {
+		return new LastValueAccumulation(startTime);
+	}
+	/**
+	* Returns the result of the merge of the given accumulations.
+	*
+	* Return the newly captured (delta) accumulation for LastValueAggregator.
+	*/
+	merge(previous, delta) {
+		const latestAccumulation = hrTimeToMicroseconds(delta.sampleTime) >= hrTimeToMicroseconds(previous.sampleTime) ? delta : previous;
+		return new LastValueAccumulation(previous.startTime, latestAccumulation.toPointValue(), latestAccumulation.sampleTime);
+	}
+	/**
+	* Returns a new DELTA aggregation by comparing two cumulative measurements.
+	*
+	* A delta aggregation is not meaningful to LastValueAggregator, just return
+	* the newly captured (delta) accumulation for LastValueAggregator.
+	*/
+	diff(previous, current) {
+		const latestAccumulation = hrTimeToMicroseconds(current.sampleTime) >= hrTimeToMicroseconds(previous.sampleTime) ? current : previous;
+		return new LastValueAccumulation(current.startTime, latestAccumulation.toPointValue(), latestAccumulation.sampleTime);
+	}
+	toMetricData(descriptor, aggregationTemporality, accumulationByAttributes, endTime) {
+		return {
+			descriptor,
+			aggregationTemporality,
+			dataPointType: 2,
+			dataPoints: accumulationByAttributes.map(([attributes, accumulation]) => {
+				return {
+					attributes,
+					startTime: accumulation.startTime,
+					endTime,
+					value: accumulation.toPointValue()
+				};
+			})
+		};
+	}
+};
+
+// src/aggregator/Histogram.ts
+function createNewEmptyCheckpoint(boundaries) {
+	const counts = boundaries.map(() => 0);
+	counts.push(0);
+	return {
+		buckets: {
+			boundaries,
+			counts
+		},
+		sum: 0,
+		count: 0,
+		hasMinMax: false,
+		min: 1e400,
+		max: -Infinity
+	};
+}
+var HistogramAccumulation = class {
+	startTime;
+	_boundaries;
+	_recordMinMax;
+	_current;
+	constructor(startTime, boundaries, recordMinMax = true, current = createNewEmptyCheckpoint(boundaries)) {
+		this.startTime = startTime;
+		this._boundaries = boundaries;
+		this._recordMinMax = recordMinMax;
+		this._current = current;
+	}
+	record(value) {
+		if (Number.isNaN(value)) return;
+		this._current.count += 1;
+		this._current.sum += value;
+		if (this._recordMinMax) {
+			this._current.min = Math.min(value, this._current.min);
+			this._current.max = Math.max(value, this._current.max);
+			this._current.hasMinMax = true;
+		}
+		const idx = binarySearchUB(this._boundaries, value);
+		this._current.buckets.counts[idx] += 1;
+	}
+	setStartTime(startTime) {
+		this.startTime = startTime;
+	}
+	toPointValue() {
+		return this._current;
+	}
+};
+/**
+* Basic aggregator which observes events and counts them in pre-defined buckets
+* and provides the total sum and count of all observations.
+*/
+var HistogramAggregator = class {
+	kind = 3;
+	_boundaries;
+	_recordMinMax;
+	/**
+	* @param _boundaries sorted upper bounds of recorded values.
+	* @param _recordMinMax If set to true, min and max will be recorded. Otherwise, min and max will not be recorded.
+	*/
+	constructor(boundaries, recordMinMax) {
+		this._boundaries = boundaries;
+		this._recordMinMax = recordMinMax;
+	}
+	createAccumulation(startTime) {
+		return new HistogramAccumulation(startTime, this._boundaries, this._recordMinMax);
+	}
+	/**
+	* Return the result of the merge of two histogram accumulations. As long as one Aggregator
+	* instance produces all Accumulations with constant boundaries we don't need to worry about
+	* merging accumulations with different boundaries.
+	*/
+	merge(previous, delta) {
+		const previousValue = previous.toPointValue();
+		const deltaValue = delta.toPointValue();
+		const previousCounts = previousValue.buckets.counts;
+		const deltaCounts = deltaValue.buckets.counts;
+		const mergedCounts = new Array(previousCounts.length);
+		for (let idx = 0; idx < previousCounts.length; idx++) mergedCounts[idx] = previousCounts[idx] + deltaCounts[idx];
+		let min = 1e400;
+		let max = -Infinity;
+		if (this._recordMinMax) {
+			if (previousValue.hasMinMax && deltaValue.hasMinMax) {
+				min = Math.min(previousValue.min, deltaValue.min);
+				max = Math.max(previousValue.max, deltaValue.max);
+			} else if (previousValue.hasMinMax) {
+				min = previousValue.min;
+				max = previousValue.max;
+			} else if (deltaValue.hasMinMax) {
+				min = deltaValue.min;
+				max = deltaValue.max;
+			}
+		}
+		return new HistogramAccumulation(previous.startTime, previousValue.buckets.boundaries, this._recordMinMax, {
+			buckets: {
+				boundaries: previousValue.buckets.boundaries,
+				counts: mergedCounts
+			},
+			count: previousValue.count + deltaValue.count,
+			sum: previousValue.sum + deltaValue.sum,
+			hasMinMax: this._recordMinMax && (previousValue.hasMinMax || deltaValue.hasMinMax),
+			min,
+			max
+		});
+	}
+	/**
+	* Returns a new DELTA aggregation by comparing two cumulative measurements.
+	*/
+	diff(previous, current) {
+		const previousValue = previous.toPointValue();
+		const currentValue = current.toPointValue();
+		const previousCounts = previousValue.buckets.counts;
+		const currentCounts = currentValue.buckets.counts;
+		const diffedCounts = new Array(previousCounts.length);
+		for (let idx = 0; idx < previousCounts.length; idx++) diffedCounts[idx] = currentCounts[idx] - previousCounts[idx];
+		return new HistogramAccumulation(current.startTime, previousValue.buckets.boundaries, this._recordMinMax, {
+			buckets: {
+				boundaries: previousValue.buckets.boundaries,
+				counts: diffedCounts
+			},
+			count: currentValue.count - previousValue.count,
+			sum: currentValue.sum - previousValue.sum,
+			hasMinMax: false,
+			min: 1e400,
+			max: -Infinity
+		});
+	}
+	toMetricData(descriptor, aggregationTemporality, accumulationByAttributes, endTime) {
+		return {
+			descriptor,
+			aggregationTemporality,
+			dataPointType: 0,
+			dataPoints: accumulationByAttributes.map(([attributes, accumulation]) => {
+				const pointValue = accumulation.toPointValue();
+				const allowsNegativeValues = descriptor.type === "GAUGE" || descriptor.type === "UP_DOWN_COUNTER" || descriptor.type === "OBSERVABLE_GAUGE" || descriptor.type === "OBSERVABLE_UP_DOWN_COUNTER";
+				return {
+					attributes,
+					startTime: accumulation.startTime,
+					endTime,
+					value: {
+						min: pointValue.hasMinMax ? pointValue.min : void 0,
+						max: pointValue.hasMinMax ? pointValue.max : void 0,
+						sum: !allowsNegativeValues ? pointValue.sum : void 0,
+						buckets: pointValue.buckets,
+						count: pointValue.count
+					}
+				};
+			})
+		};
+	}
+};
+
+// src/aggregator/exponential-histogram/Buckets.ts
+var Buckets = class Buckets {
+	backing;
+	indexBase;
+	indexStart;
+	indexEnd;
+	/**
+	* The term index refers to the number of the exponential histogram bucket
+	* used to determine its boundaries. The lower boundary of a bucket is
+	* determined by base ** index and the upper boundary of a bucket is
+	* determined by base ** (index + 1). index values are signed to account
+	* for values less than or equal to 1.
+	*
+	* indexBase is the index of the 0th position in the
+	* backing array, i.e., backing[0] is the count
+	* in the bucket with index `indexBase`.
+	*
+	* indexStart is the smallest index value represented
+	* in the backing array.
+	*
+	* indexEnd is the largest index value represented in
+	* the backing array.
+	*/
+	constructor(backing = new BucketsBacking(), indexBase = 0, indexStart = 0, indexEnd = 0) {
+		this.backing = backing;
+		this.indexBase = indexBase;
+		this.indexStart = indexStart;
+		this.indexEnd = indexEnd;
+	}
+	/**
+	* Offset is the bucket index of the smallest entry in the counts array
+	* @returns {number}
+	*/
+	get offset() {
+		return this.indexStart;
+	}
+	/**
+	* Buckets is a view into the backing array.
+	* @returns {number}
+	*/
+	get length() {
+		if (this.backing.length === 0) return 0;
+		if (this.indexEnd === this.indexStart && this.at(0) === 0) return 0;
+		return this.indexEnd - this.indexStart + 1;
+	}
+	/**
+	* An array of counts, where count[i] carries the count
+	* of the bucket at index (offset+i).  count[i] is the count of
+	* values greater than base^(offset+i) and less than or equal to
+	* base^(offset+i+1).
+	* @returns {number} The logical counts based on the backing array
+	*/
+	counts() {
+		return Array.from({ length: this.length }, (_, i) => this.at(i));
+	}
+	/**
+	* At returns the count of the bucket at a position in the logical
+	* array of counts.
+	* @param position
+	* @returns {number}
+	*/
+	at(position) {
+		const bias = this.indexBase - this.indexStart;
+		if (position < bias) position += this.backing.length;
+		position -= bias;
+		return this.backing.countAt(position);
+	}
+	/**
+	* incrementBucket increments the backing array index by `increment`
+	* @param bucketIndex
+	* @param increment
+	*/
+	incrementBucket(bucketIndex, increment) {
+		this.backing.increment(bucketIndex, increment);
+	}
+	/**
+	* decrementBucket decrements the backing array index by `decrement`
+	* if decrement is greater than the current value, it's set to 0.
+	* @param bucketIndex
+	* @param decrement
+	*/
+	decrementBucket(bucketIndex, decrement) {
+		this.backing.decrement(bucketIndex, decrement);
+	}
+	/**
+	* trim removes leading and / or trailing zero buckets (which can occur
+	* after diffing two histos) and rotates the backing array so that the
+	* smallest non-zero index is in the 0th position of the backing array
+	*/
+	trim() {
+		for (let i = 0; i < this.length; i++) if (this.at(i) !== 0) {
+			this.indexStart += i;
+			break;
+		} else if (i === this.length - 1) {
+			this.indexStart = this.indexEnd = this.indexBase = 0;
+			return;
+		}
+		for (let i = this.length - 1; i >= 0; i--) if (this.at(i) !== 0) {
+			this.indexEnd -= this.length - i - 1;
+			break;
+		}
+		this._rotate();
+	}
+	/**
+	* downscale first rotates, then collapses 2**`by`-to-1 buckets.
+	* @param by
+	*/
+	downscale(by) {
+		this._rotate();
+		const size = 1 + this.indexEnd - this.indexStart;
+		const each = 1 << by;
+		let inpos = 0;
+		let outpos = 0;
+		for (let pos = this.indexStart; pos <= this.indexEnd;) {
+			let mod = pos % each;
+			if (mod < 0) mod += each;
+			for (let i = mod; i < each && inpos < size; i++) {
+				this._relocateBucket(outpos, inpos);
+				inpos++;
+				pos++;
+			}
+			outpos++;
+		}
+		this.indexStart >>= by;
+		this.indexEnd >>= by;
+		this.indexBase = this.indexStart;
+	}
+	/**
+	* Clone returns a deep copy of Buckets
+	* @returns {Buckets}
+	*/
+	clone() {
+		return new Buckets(this.backing.clone(), this.indexBase, this.indexStart, this.indexEnd);
+	}
+	/**
+	* _rotate shifts the backing array contents so that indexStart ==
+	* indexBase to simplify the downscale logic.
+	*/
+	_rotate() {
+		const bias = this.indexBase - this.indexStart;
+		if (bias === 0) return;
+		else if (bias > 0) {
+			this.backing.reverse(0, this.backing.length);
+			this.backing.reverse(0, bias);
+			this.backing.reverse(bias, this.backing.length);
+		} else {
+			this.backing.reverse(0, this.backing.length);
+			this.backing.reverse(0, this.backing.length + bias);
+		}
+		this.indexBase = this.indexStart;
+	}
+	/**
+	* _relocateBucket adds the count in counts[src] to counts[dest] and
+	* resets count[src] to zero.
+	*/
+	_relocateBucket(dest, src) {
+		if (dest === src) return;
+		this.incrementBucket(dest, this.backing.emptyBucket(src));
+	}
+};
+/**
+* BucketsBacking holds the raw buckets and some utility methods to
+* manage them.
+*/
+var BucketsBacking = class BucketsBacking {
+	_counts;
+	constructor(counts = [0]) {
+		this._counts = counts;
+	}
+	/**
+	* length returns the physical size of the backing array, which
+	* is >= buckets.length()
+	*/
+	get length() {
+		return this._counts.length;
+	}
+	/**
+	* countAt returns the count in a specific bucket
+	*/
+	countAt(pos) {
+		return this._counts[pos];
+	}
+	/**
+	* growTo grows a backing array and copies old entries
+	* into their correct new positions.
+	*/
+	growTo(newSize, oldPositiveLimit, newPositiveLimit) {
+		const tmp = new Array(newSize).fill(0);
+		tmp.splice(newPositiveLimit, this._counts.length - oldPositiveLimit, ...this._counts.slice(oldPositiveLimit));
+		tmp.splice(0, oldPositiveLimit, ...this._counts.slice(0, oldPositiveLimit));
+		this._counts = tmp;
+	}
+	/**
+	* reverse the items in the backing array in the range [from, limit).
+	*/
+	reverse(from, limit) {
+		const num = Math.floor((from + limit) / 2) - from;
+		for (let i = 0; i < num; i++) {
+			const tmp = this._counts[from + i];
+			this._counts[from + i] = this._counts[limit - i - 1];
+			this._counts[limit - i - 1] = tmp;
+		}
+	}
+	/**
+	* emptyBucket empties the count from a bucket, for
+	* moving into another.
+	*/
+	emptyBucket(src) {
+		const tmp = this._counts[src];
+		this._counts[src] = 0;
+		return tmp;
+	}
+	/**
+	* increments a bucket by `increment`
+	*/
+	increment(bucketIndex, increment) {
+		this._counts[bucketIndex] += increment;
+	}
+	/**
+	* decrements a bucket by `decrement`
+	*/
+	decrement(bucketIndex, decrement) {
+		if (this._counts[bucketIndex] >= decrement) this._counts[bucketIndex] -= decrement;
+		else this._counts[bucketIndex] = 0;
+	}
+	/**
+	* clone returns a deep copy of BucketsBacking
+	*/
+	clone() {
+		return new BucketsBacking([...this._counts]);
+	}
+};
+
+// src/aggregator/exponential-histogram/mapping/ieee754.ts
+/**
+* The functions and constants in this file allow us to interact
+* with the internal representation of an IEEE 64-bit floating point
+* number. We need to work with all 64-bits, thus, care needs to be
+* taken when working with Javascript's bitwise operators (<<, >>, &,
+* |, etc) as they truncate operands to 32-bits. In order to work around
+* this we work with the 64-bits as two 32-bit halves and perform bitwise
+* operations on each half independently.
+*/
+/**
+* EXPONENT_MASK is set to 1 for the hi 32-bits of an IEEE 754
+* floating point exponent: 0x7ff00000.
+*/
+const EXPONENT_MASK = 0x7ff00000;
+/**
+* SIGNIFICAND_MASK is the mask for the significand portion of the hi 32-bits
+* of an IEEE 754 double-precision floating-point value: 0xfffff
+*/
+const SIGNIFICAND_MASK = 0xfffff;
+/**
+* EXPONENT_BIAS is the exponent bias specified for encoding
+* the IEEE 754 double-precision floating point exponent: 1023
+*/
+const EXPONENT_BIAS = 1023;
+/**
+* MIN_NORMAL_EXPONENT is the minimum exponent of a normalized
+* floating point: -1022.
+*/
+const MIN_NORMAL_EXPONENT = -1022;
+/**
+* MAX_NORMAL_EXPONENT is the maximum exponent of a normalized
+* floating point: 1023.
+*/
+const MAX_NORMAL_EXPONENT = EXPONENT_BIAS;
+/**
+* MIN_VALUE is the smallest normal number
+*/
+const MIN_VALUE = Math.pow(2, -1022);
+const dv = /* @__PURE__ */ new DataView(/* @__PURE__ */ new ArrayBuffer(8));
+/**
+* floatBits writes value into the shared buffer and returns its two 32-bit
+* halves.
+* @param {number} value - the floating point number to read
+* @returns {{hi: number, lo: number}} the high and low 32-bit halves
+*/
+function floatBits(value) {
+	dv.setFloat64(0, value);
+	return {
+		hi: dv.getUint32(0),
+		lo: dv.getUint32(4)
+	};
+}
+/**
+* getNormalBase2 extracts the normalized base-2 fractional exponent.
+* This returns k for the equation f x 2**k where f is
+* in the range [1, 2).  Note that this function is not called for
+* subnormal numbers.
+* @param {number} value - the value to determine normalized base-2 fractional
+*    exponent for
+* @returns {number} the normalized base-2 exponent
+*/
+function getNormalBase2(value) {
+	const { hi } = floatBits(value);
+	return ((hi & EXPONENT_MASK) >> 20) - EXPONENT_BIAS;
+}
+/**
+* isPowerOfTwo reports whether value is an exact power of two, e.g. its 52-bit
+* significand is all zeros. Only valid for positive, finite values.
+* @param {number} value - the floating point number to test
+* @returns {boolean} true if value is an exact power of two
+*/
+function isPowerOfTwo(value) {
+	const { hi, lo } = floatBits(value);
+	return (hi & SIGNIFICAND_MASK) === 0 && lo === 0;
+}
+
+// src/aggregator/exponential-histogram/util.ts
+/**
+* Note: other languages provide this as a built in function. This is
+* a naive, but functionally correct implementation. This is used sparingly,
+* when creating a new mapping in a running application.
+*
+* ldexp returns frac × 2**exp. With the following special cases:
+*   ldexp(±0, exp) = ±0
+*   ldexp(±Inf, exp) = ±Inf
+*   ldexp(NaN, exp) = NaN
+* @param frac
+* @param exp
+* @returns {number}
+*/
+function ldexp(frac, exp) {
+	if (frac === 0 || frac === Number.POSITIVE_INFINITY || frac === Number.NEGATIVE_INFINITY || Number.isNaN(frac)) return frac;
+	return frac * Math.pow(2, exp);
+}
+/**
+* Computes the next power of two that is greater than or equal to v.
+* This implementation more efficient than, but functionally equivalent
+* to Math.pow(2, Math.ceil(Math.log(x)/Math.log(2))).
+* @param v
+* @returns {number}
+*/
+function nextGreaterSquare(v) {
+	v--;
+	v |= v >> 1;
+	v |= v >> 2;
+	v |= v >> 4;
+	v |= v >> 8;
+	v |= v >> 16;
+	v++;
+	return v;
+}
+
+// src/aggregator/exponential-histogram/mapping/types.ts
+var MappingError = class extends Error {};
+
+// src/aggregator/exponential-histogram/mapping/ExponentMapping.ts
+/**
+* ExponentMapping implements exponential mapping functions for
+* scales <=0. For scales > 0 LogarithmMapping should be used.
+*/
+var ExponentMapping = class {
+	_shift;
+	constructor(scale) {
+		this._shift = -scale;
+	}
+	/**
+	* Maps positive floating point values to indexes corresponding to scale
+	* @param value
+	* @returns {number} index for provided value at the current scale
+	*/
+	mapToIndex(value) {
+		if (value < MIN_VALUE) return this._minNormalLowerBoundaryIndex();
+		return getNormalBase2(value) + (isPowerOfTwo(value) ? -1 : 0) >> this._shift;
+	}
+	/**
+	* Returns the lower bucket boundary for the given index for scale
+	*
+	* @param index
+	* @returns {number}
+	*/
+	lowerBoundary(index) {
+		const minIndex = this._minNormalLowerBoundaryIndex();
+		if (index < minIndex) throw new MappingError(`underflow: ${index} is < minimum lower boundary: ${minIndex}`);
+		const maxIndex = this._maxNormalLowerBoundaryIndex();
+		if (index > maxIndex) throw new MappingError(`overflow: ${index} is > maximum lower boundary: ${maxIndex}`);
+		return ldexp(1, index << this._shift);
+	}
+	/**
+	* The scale used by this mapping
+	* @returns {number}
+	*/
+	get scale() {
+		if (this._shift === 0) return 0;
+		return -this._shift;
+	}
+	_minNormalLowerBoundaryIndex() {
+		let index = MIN_NORMAL_EXPONENT >> this._shift;
+		if (this._shift < 2) index--;
+		return index;
+	}
+	_maxNormalLowerBoundaryIndex() {
+		return MAX_NORMAL_EXPONENT >> this._shift;
+	}
+};
+
+// src/aggregator/exponential-histogram/mapping/LogarithmMapping.ts
+/**
+* LogarithmMapping implements exponential mapping functions for scale > 0.
+* For scales <= 0 the exponent mapping should be used.
+*/
+var LogarithmMapping = class {
+	_scale;
+	_scaleFactor;
+	_inverseFactor;
+	constructor(scale) {
+		this._scale = scale;
+		this._scaleFactor = ldexp(Math.LOG2E, scale);
+		this._inverseFactor = ldexp(Math.LN2, -scale);
+	}
+	/**
+	* Maps positive floating point values to indexes corresponding to scale
+	* @param value
+	* @returns {number} index for provided value at the current scale
+	*/
+	mapToIndex(value) {
+		if (value <= MIN_VALUE) return this._minNormalLowerBoundaryIndex() - 1;
+		if (isPowerOfTwo(value)) return (getNormalBase2(value) << this._scale) - 1;
+		const index = Math.floor(Math.log(value) * this._scaleFactor);
+		const maxIndex = this._maxNormalLowerBoundaryIndex();
+		if (index >= maxIndex) return maxIndex;
+		return index;
+	}
+	/**
+	* Returns the lower bucket boundary for the given index for scale
+	*
+	* @param index
+	* @returns {number}
+	*/
+	lowerBoundary(index) {
+		const maxIndex = this._maxNormalLowerBoundaryIndex();
+		if (index >= maxIndex) {
+			if (index === maxIndex) return 2 * Math.exp((index - (1 << this._scale)) / this._scaleFactor);
+			throw new MappingError(`overflow: ${index} is > maximum lower boundary: ${maxIndex}`);
+		}
+		const minIndex = this._minNormalLowerBoundaryIndex();
+		if (index <= minIndex) {
+			if (index === minIndex) return MIN_VALUE;
+			else if (index === minIndex - 1) return Math.exp((index + (1 << this._scale)) / this._scaleFactor) / 2;
+			throw new MappingError(`overflow: ${index} is < minimum lower boundary: ${minIndex}`);
+		}
+		return Math.exp(index * this._inverseFactor);
+	}
+	/**
+	* The scale used by this mapping
+	* @returns {number}
+	*/
+	get scale() {
+		return this._scale;
+	}
+	_minNormalLowerBoundaryIndex() {
+		return MIN_NORMAL_EXPONENT << this._scale;
+	}
+	_maxNormalLowerBoundaryIndex() {
+		return (MAX_NORMAL_EXPONENT + 1 << this._scale) - 1;
+	}
+};
+
+// src/aggregator/exponential-histogram/mapping/getMapping.ts
+const MIN_SCALE = -10;
+const MAX_SCALE$1 = 20;
+const PREBUILT_MAPPINGS = Array.from({ length: 31 }, (_, i) => {
+	if (i > 10) return new LogarithmMapping(i - 10);
+	return new ExponentMapping(i - 10);
+});
+/**
+* getMapping returns an appropriate mapping for the given scale. For scales -10
+* to 0 the underlying type will be ExponentMapping. For scales 1 to 20 the
+* underlying type will be LogarithmMapping.
+* @param scale a number in the range [-10, 20]
+* @returns {Mapping}
+*/
+function getMapping(scale) {
+	if (scale > MAX_SCALE$1 || scale < MIN_SCALE) throw new MappingError(`expected scale >= ${MIN_SCALE} && <= ${MAX_SCALE$1}, got: ${scale}`);
+	return PREBUILT_MAPPINGS[scale + 10];
+}
+
+// src/aggregator/ExponentialHistogram.ts
 var HighLow = class HighLow {
 	static combine(h1, h2) {
+		if (h2.low > h2.high) return h1;
+		if (h1.low > h1.high) return h2;
 		return new HighLow(Math.min(h1.low, h2.low), Math.max(h1.high, h2.high));
 	}
 	low;
@@ -47939,7 +48767,7 @@ var ExponentialHistogramAccumulation = class ExponentialHistogramAccumulation {
 	* @param {ExponentialHistogramAccumulation} other
 	*/
 	diff(other) {
-		this._min = Infinity;
+		this._min = 1e400;
 		this._max = -Infinity;
 		this._sum -= other.sum;
 		this._count -= other.count;
@@ -48050,7 +48878,7 @@ var ExponentialHistogramAccumulation = class ExponentialHistogramAccumulation {
 	* _minScale is used by diff and merge to compute an ideal combined scale
 	*/
 	_minScale(other) {
-		const minScale = Math.min(this.scale, other.scale);
+		const minScale = other.count === other.zeroCount ? this.scale : Math.min(this.scale, other.scale);
 		const highLowPos = HighLow.combine(this._highLowAtScale(this.positive, this.scale, minScale), this._highLowAtScale(other.positive, other.scale, minScale));
 		const highLowNeg = HighLow.combine(this._highLowAtScale(this.negative, this.scale, minScale), this._highLowAtScale(other.negative, other.scale, minScale));
 		return Math.min(minScale - this._changeScale(highLowPos.high, highLowPos.low), minScale - this._changeScale(highLowNeg.high, highLowNeg.low));
@@ -48157,797 +48985,7 @@ var ExponentialHistogramAggregator = class {
 	}
 };
 
-//#region src/trace/suppress-tracing.ts
-const SUPPRESS_TRACING_KEY = createContextKey("OpenTelemetry SDK Context Key SUPPRESS_TRACING");
-function suppressTracing(context) {
-	return context.setValue(SUPPRESS_TRACING_KEY, true);
-}
-function isTracingSuppressed(context) {
-	return context.getValue(SUPPRESS_TRACING_KEY) === true;
-}
-
-function parsePairKeyValue(entry) {
-	if (!entry) return;
-	const metadataSeparatorIndex = entry.indexOf(";");
-	const keyPairPart = metadataSeparatorIndex === -1 ? entry : entry.substring(0, metadataSeparatorIndex);
-	const separatorIndex = keyPairPart.indexOf("=");
-	if (separatorIndex <= 0) return;
-	const rawKey = keyPairPart.substring(0, separatorIndex).trim();
-	const rawValue = keyPairPart.substring(separatorIndex + 1).trim();
-	if (!rawKey || !rawValue) return;
-	let key;
-	let value;
-	try {
-		key = decodeURIComponent(rawKey);
-		value = decodeURIComponent(rawValue);
-	} catch {
-		return;
-	}
-	let metadata;
-	if (metadataSeparatorIndex !== -1 && metadataSeparatorIndex < entry.length - 1) {
-		const metadataString = entry.substring(metadataSeparatorIndex + 1);
-		metadata = baggageEntryMetadataFromString(metadataString);
-	}
-	return {
-		key,
-		value,
-		metadata
-	};
-}
-/**
-* Parse a string serialized in the baggage HTTP Format (without metadata):
-* https://github.com/w3c/baggage/blob/master/baggage/HTTP_HEADER_FORMAT.md
-*/
-function parseKeyPairsIntoRecord(value) {
-	const result = {};
-	if (typeof value === "string" && value.length > 0) value.split(",").forEach((entry) => {
-		const keyPair = parsePairKeyValue(entry);
-		if (keyPair !== void 0 && keyPair.value.length > 0) result[keyPair.key] = keyPair.value;
-	});
-	return result;
-}
-
-//#region src/common/attributes.ts
-let AddAttributeDecision = /* @__PURE__ */ function(AddAttributeDecision) {
-	AddAttributeDecision[AddAttributeDecision["DROP_UNDEFINED"] = 0] = "DROP_UNDEFINED";
-	AddAttributeDecision[AddAttributeDecision["DROP_INVALID"] = 1] = "DROP_INVALID";
-	AddAttributeDecision[AddAttributeDecision["DROP_LIMIT_REACHED"] = 2] = "DROP_LIMIT_REACHED";
-	AddAttributeDecision[AddAttributeDecision["ADD_NEW"] = 3] = "ADD_NEW";
-	AddAttributeDecision[AddAttributeDecision["ADD_OVERWRITE_EXISTING"] = 4] = "ADD_OVERWRITE_EXISTING";
-	return AddAttributeDecision;
-}({});
-/**
-* Maybe add the `key`/`val` attribute to the given `attributes`.
-* - "Maybe" because this ensures the `key` is valid (the string is not empty),
-*   the `val` is an accepted spec AnyValue type (see `isAnyValue` below),
-*   and the attribute does not need to be dropped because of a count limit.
-*   Note that the TypeScript `AnyValue` type is *looser* than the spec
-*   `AnyValue`.
-* - This also applies attribute count and value length limits.
-* - This returns an `AddAttributeDecision` enum value indicating whether,
-*   why, and how the attribute was added. This can be relevant for the
-*   caller updating metrics (e.g. `droppedAttributesCount`).
-*/
-function maybeAddAttribute(opts) {
-	return maybeAddAttributeInternal(opts, isAnyValue);
-}
-function maybeAddAttributeInternal(opts, isValidValue) {
-	if (opts.value === void 0) return 0;
-	if (opts.key.length === 0) {
-		diag.warn(`Invalid attribute key: ${opts.key}`);
-		return 1;
-	}
-	const isNewKey = !Object.hasOwn(opts.attributes, opts.key);
-	if (isNewKey && opts.currentAttributesCount >= opts.limits.attributeCountLimit) return 2;
-	if (!isValidValue(opts.value)) {
-		diag.warn(`Invalid attribute value set for key: ${opts.key}`);
-		return 1;
-	}
-	let attributeValueLengthLimit = opts.limits.attributeValueLengthLimit;
-	if (attributeValueLengthLimit <= 0) {
-		diag.warn(`Invalid attributeValueLengthLimit: must be positive, got ${attributeValueLengthLimit} (ignoring)`);
-		attributeValueLengthLimit = Infinity;
-	}
-	opts.attributes[opts.key] = copyAndTruncAnyValue(opts.value, attributeValueLengthLimit);
-	if (isNewKey) return 3;
-	return 4;
-}
-/**
-* Clean a given set of attributes.
-* - `undefined` values, at the top-level and properties of nested objects,
-*   are silently dropped
-* - invalid attribute value types are removed, with a warning
-* - attribute count and value length *limits* are applied
-*
-* The call signature is meant to make it ergonomic for creating SDK things
-* that take `attributes` and `droppedAttributesCount` arguments, e.g.:
-*    this.links({
-*      context: opts.context,
-*      ...cleanAttributes(opts.attributes, attributeLimits)
-*    });
-*
-* If the given `inAttributes` is undefined, then the properties in the
-* return value will be undefined.
-*/
-function cleanAttributes(inAttributes, limits) {
-	return cleanAttributesInternal(inAttributes, limits, isAnyValue);
-}
-/**
-* A version of `cleanAttributes` that limits allowed attribute value types to
-* "simple" types (`SimpleAttributeValue`).
-*/
-function cleanSimpleAttributes(inAttributes, limits) {
-	return cleanAttributesInternal(inAttributes, limits, isSimpleAttributeValue);
-}
-function cleanAttributesInternal(inAttributes, limits, isValidValue) {
-	if (typeof inAttributes !== "object" || inAttributes == null) return {};
-	const attributes = {};
-	let droppedAttributesCount = 0;
-	let attributeValueLengthLimit = limits.attributeValueLengthLimit;
-	if (attributeValueLengthLimit <= 0) {
-		diag.warn(`Invalid attributeValueLengthLimit: must be positive, got ${attributeValueLengthLimit} (ignoring)`);
-		attributeValueLengthLimit = Infinity;
-	}
-	let count = 0;
-	for (const [key, val] of Object.entries(inAttributes)) {
-		if (val === void 0) continue;
-		if (count >= limits.attributeCountLimit) {
-			droppedAttributesCount++;
-			continue;
-		}
-		if (key.length === 0) {
-			diag.warn(`Invalid attribute key: ${key}`);
-			droppedAttributesCount++;
-			continue;
-		}
-		if (!isValidValue(val)) {
-			diag.warn(`Invalid attribute value set for key: ${key}`);
-			droppedAttributesCount++;
-			continue;
-		}
-		attributes[key] = copyAndTruncAnyValue(val, attributeValueLengthLimit);
-		count++;
-	}
-	return {
-		attributes,
-		droppedAttributesCount
-	};
-}
-/**
-* Returns true iff the given value is a supported AnyValue per
-* https://opentelemetry.io/docs/specs/otel/common/#anyvalue
-*
-* - Primitives/scalars: string, boolean, number
-*   (Note that this *excludes* BigInt and Symbol)
-* - Byte arrays (Uint8Array, Buffer)
-* - Arrays of AnyValue (heterogeneous arrays allowed)
-* - Maps from string to AnyValue (nested objects)
-* - Empty values (null)
-*
-* Notes:
-* - `undefined` is *not* considered an AnyValue.
-*
-* @param val
-* @returns true if the value is a valid AnyValue, false otherwise
-*/
-function isAnyValue(val) {
-	return isAnyValueInternal(val, /* @__PURE__ */ new WeakSet());
-}
-function isAnyValueInternal(val, visited) {
-	switch (typeof val) {
-		case "undefined":
-		case "bigint":
-		case "symbol":
-		case "function": return false;
-		case "string":
-		case "number":
-		case "boolean": return true;
-		case "object": break;
-		default: return false;
-	}
-	if (val === null) return true;
-	if (val instanceof Uint8Array) return true;
-	if (visited.has(val)) return false;
-	visited.add(val);
-	const isValid = isAnyValueObject(val, visited);
-	visited.delete(val);
-	return isValid;
-}
-function isAnyValueObject(val, visited) {
-	if (Array.isArray(val)) {
-		for (const item of val) if (item !== void 0 && !isAnyValueInternal(item, visited)) return false;
-		return true;
-	}
-	const obj = val;
-	if (obj.constructor !== Object && obj.constructor !== void 0) return false;
-	for (const k of Object.keys(obj)) {
-		const v = obj[k];
-		if (v !== void 0 && !isAnyValueInternal(v, visited)) return false;
-	}
-	return true;
-}
-/**
-* Attribute value length limiting/truncation per:
-* https://opentelemetry.io/docs/specs/otel/common/#attribute-limits
-*
-* For arrays and objects, this also returns a deep copy to avoid mutating data
-* passed in by calling code.
-*
-* @param {AnyValue} val - The attribute value. We are assuming this has
-*    already been guarded by `isAnyValue`. This filters out non-plain objects,
-*    like RegExp & Date, and circular references.
-*/
-function copyAndTruncAnyValue(val, limit) {
-	switch (typeof val) {
-		case "number":
-		case "boolean":
-		case "undefined":
-		case "bigint":
-		case "symbol":
-		case "function": return val;
-		case "string": if (val.length <= limit) return val;
-		else return val.substring(0, limit);
-		case "object": break;
-		default: return val;
-	}
-	if (val === null) return val;
-	if (val instanceof Uint8Array) {
-		if (val.length <= limit) return val;
-		else return val.slice(0, limit);
-	}
-	if (Array.isArray(val)) return val.map((elem) => copyAndTruncAnyValue(elem, limit));
-	const truncObj = {};
-	const obj = val;
-	for (const k of Object.keys(obj)) if (obj[k] !== void 0) truncObj[k] = copyAndTruncAnyValue(obj[k], limit);
-	return truncObj;
-}
-function isSimpleAttributeValue(val) {
-	if (Array.isArray(val)) return isHomogeneousAttributeValueArray(val);
-	return isValidPrimitiveAttributeValueType(typeof val);
-}
-function isHomogeneousAttributeValueArray(arr) {
-	let type;
-	for (const element of arr) {
-		if (element == null) continue;
-		const elementType = typeof element;
-		if (elementType === type) continue;
-		if (!type) {
-			if (isValidPrimitiveAttributeValueType(elementType)) {
-				type = elementType;
-				continue;
-			}
-			return false;
-		}
-		return false;
-	}
-	return true;
-}
-function isValidPrimitiveAttributeValueType(valType) {
-	switch (valType) {
-		case "number":
-		case "boolean":
-		case "string": return true;
-	}
-	return false;
-}
-
-//#region src/common/logging-error-handler.ts
-/**
-* Returns a function that logs an error using the provided logger, or a
-* console logger if one was not provided.
-*/
-function loggingErrorHandler() {
-	return (ex) => {
-		diag.error(stringifyException(ex));
-	};
-}
-/**
-* Converts an exception into a string representation
-* @param {Exception} ex
-*/
-function stringifyException(ex) {
-	if (typeof ex === "string") return ex;
-	else return JSON.stringify(flattenException(ex));
-}
-/**
-* Flattens an exception into key-value pairs by traversing the prototype chain
-* and coercing values to strings. Duplicate properties will not be overwritten;
-* the first insert wins.
-*/
-function flattenException(ex) {
-	const result = {};
-	let current = ex;
-	while (current !== null) {
-		Object.getOwnPropertyNames(current).forEach((propertyName) => {
-			if (result[propertyName]) return;
-			const value = current[propertyName];
-			if (value) result[propertyName] = String(value);
-		});
-		current = Object.getPrototypeOf(current);
-	}
-	return result;
-}
-
-//#region src/common/global-error-handler.ts
-/** The global error handler delegate */
-let delegateHandler = loggingErrorHandler();
-/**
-* Return the global error handler
-* @param {Exception} ex
-*/
-function globalErrorHandler(ex) {
-	try {
-		delegateHandler(ex);
-	} catch {}
-}
-
-//#region src/common/time.ts
-const NANOSECOND_DIGITS = 9;
-const MILLISECONDS_TO_NANOSECONDS = Math.pow(10, 6);
-const SECOND_TO_NANOSECONDS = Math.pow(10, NANOSECOND_DIGITS);
-/**
-* Converts a number of milliseconds from epoch to HrTime([seconds, remainder in nanoseconds]).
-* @param epochMillis
-*/
-function millisToHrTime(epochMillis) {
-	const epochSeconds = epochMillis / 1e3;
-	return [Math.trunc(epochSeconds), Math.round(epochMillis % 1e3 * MILLISECONDS_TO_NANOSECONDS)];
-}
-/**
-* Returns an hrtime calculated via performance component.
-* @param performanceNow
-*/
-function hrTime(performanceNow) {
-	return addHrTimes(millisToHrTime(performance.timeOrigin), millisToHrTime(typeof performanceNow === "number" ? performanceNow : performance.now()));
-}
-/**
-* Returns a duration of two hrTime.
-* @param startTime
-* @param endTime
-*/
-function hrTimeDuration(startTime, endTime) {
-	let seconds = endTime[0] - startTime[0];
-	let nanos = endTime[1] - startTime[1];
-	if (nanos < 0) {
-		seconds -= 1;
-		nanos += SECOND_TO_NANOSECONDS;
-	}
-	return [seconds, nanos];
-}
-/**
-* Convert hrTime to nanoseconds.
-* @param time
-*/
-function hrTimeToNanoseconds(time) {
-	return time[0] * SECOND_TO_NANOSECONDS + time[1];
-}
-/**
-* Convert hrTime to microseconds.
-* @param time
-*/
-function hrTimeToMicroseconds(time) {
-	return time[0] * 1e6 + time[1] / 1e3;
-}
-/**
-* Convert hrTime to milliseconds.
-* @param time
-*/
-function hrTimeToMilliseconds(time) {
-	return time[0] * 1e3 + time[1] / 1e6;
-}
-/**
-* Convert hrTime to seconds.
-* @param time
-*/
-function hrTimeToSeconds(time) {
-	return time[0] + time[1] / SECOND_TO_NANOSECONDS;
-}
-/**
-* check if time is HrTime
-* @param value
-*/
-function isTimeInputHrTime(value) {
-	return Array.isArray(value) && value.length === 2 && typeof value[0] === "number" && typeof value[1] === "number";
-}
-/**
-* check if input value is a correct types.TimeInput
-* @param value
-*/
-function isTimeInput(value) {
-	return isTimeInputHrTime(value) || typeof value === "number" || value instanceof Date;
-}
-/**
-* Given 2 HrTime formatted times, return their sum as an HrTime.
-*/
-function addHrTimes(time1, time2) {
-	const out = [time1[0] + time2[0], time1[1] + time2[1]];
-	if (out[1] >= SECOND_TO_NANOSECONDS) {
-		out[1] -= SECOND_TO_NANOSECONDS;
-		out[0] += 1;
-	}
-	return out;
-}
-
-//#region src/ExportResult.ts
-let ExportResultCode = /* @__PURE__ */ function(ExportResultCode) {
-	ExportResultCode[ExportResultCode["SUCCESS"] = 0] = "SUCCESS";
-	ExportResultCode[ExportResultCode["FAILED"] = 1] = "FAILED";
-	return ExportResultCode;
-}({});
-
-//#region src/utils/promise.ts
-var Deferred = class {
-	_promise;
-	_resolve;
-	_reject;
-	constructor() {
-		this._promise = new Promise((resolve, reject) => {
-			this._resolve = resolve;
-			this._reject = reject;
-		});
-	}
-	get promise() {
-		return this._promise;
-	}
-	resolve(val) {
-		this._resolve(val);
-	}
-	reject(err) {
-		this._reject(err);
-	}
-};
-
-//#region src/utils/callback.ts
-/**
-* Bind the callback and only invoke the callback once regardless how many times `BindOnceFuture.call` is invoked.
-*/
-var BindOnceFuture = class {
-	_isCalled = false;
-	_deferred = new Deferred();
-	_callback;
-	_that;
-	constructor(callback, that) {
-		this._callback = callback;
-		this._that = that;
-	}
-	get isCalled() {
-		return this._isCalled;
-	}
-	get promise() {
-		return this._deferred.promise;
-	}
-	call(...args) {
-		if (!this._isCalled) {
-			this._isCalled = true;
-			try {
-				Promise.resolve(this._callback.call(this._that, ...args)).then((val) => this._deferred.resolve(val), (err) => this._deferred.reject(err));
-			} catch (err) {
-				this._deferred.reject(err);
-			}
-		}
-		return this._deferred.promise;
-	}
-};
-
-//#region src/internal/exporter.ts
-/**
-* @internal
-* Shared functionality used by Exporters while exporting data, including suppression of Traces.
-*/
-function _export(exporter, arg) {
-	return new Promise((resolve) => {
-		context.with(suppressTracing(context.active()), () => {
-			exporter.export(arg, resolve);
-		});
-	});
-}
-
-//#region src/platform/node/environment.ts
-/**
-* Retrieves a number from an environment variable.
-* - Returns `undefined` if the environment variable is empty, unset, contains only whitespace, or is not a number.
-* - Returns a number in all other cases.
-*
-* @param {string} key - The name of the environment variable to retrieve.
-* @returns {number | undefined} - The number value or `undefined`.
-*/
-function getNumberFromEnv(key) {
-	const raw = process.env[key];
-	if (raw == null || raw.trim() === "") return;
-	const value = Number(raw);
-	if (isNaN(value)) {
-		diag.warn(`Unknown value ${inspect(raw)} for ${key}, expected a number, using defaults`);
-		return;
-	}
-	return value;
-}
-/**
-* Retrieves a string from an environment variable.
-* - Returns `undefined` if the environment variable is empty, unset, or contains only whitespace.
-*
-* @param {string} key - The name of the environment variable to retrieve.
-* @returns {string | undefined} - The string value or `undefined`.
-*/
-function getStringFromEnv(key) {
-	const raw = process.env[key];
-	if (raw == null || raw.trim() === "") return;
-	return raw;
-}
-
-//#region src/version.ts
-const VERSION$3 = "3.1.1";
-
-//#region src/semconv.ts
-/**
-* The name of the runtime of this process.
-*
-* @example OpenJDK Runtime Environment
-*
-* @experimental This attribute is experimental and is subject to breaking changes in minor releases of `@opentelemetry/semantic-conventions`.
-*/
-const ATTR_PROCESS_RUNTIME_NAME = "process.runtime.name";
-
-//#region src/stable_attributes.ts
-/**
-* ASP.NET Core exception middleware handling result.
-*
-* @example handled
-* @example unhandled
-*/
-/**
-* Describes a class of error the operation ended with.
-*
-* @example timeout
-* @example java.net.UnknownHostException
-* @example server_certificate_invalid
-* @example 500
-*
-* @note The `error.type` **SHOULD** be predictable, and **SHOULD** have low cardinality.
-*
-* When `error.type` is set to a type (e.g., an exception type), its
-* canonical class name identifying the type within the artifact **SHOULD** be used.
-*
-* If the recorded error type is a wrapper that is not meaningful for
-* failure classification, instrumentation **MAY** use the type of the inner
-* error instead. For example, in Go, errors created with `fmt.Errorf`
-* using `%w` **MAY** be unwrapped when the wrapper type does not help
-* classify the failure.
-*
-* Instrumentations **SHOULD** document the list of errors they report.
-*
-* The cardinality of `error.type` within one instrumentation library **SHOULD** be low.
-* Telemetry consumers that aggregate data from multiple instrumentation libraries and applications
-* should be prepared for `error.type` to have high cardinality at query time when no
-* additional filters are applied.
-*
-* If the operation has completed successfully, instrumentations **SHOULD NOT** set `error.type`.
-*
-* If a specific domain defines its own set of error identifiers (such as HTTP or RPC status codes),
-* it's **RECOMMENDED** to:
-*
-*   - Use a domain-specific attribute
-*   - Set `error.type` to capture all errors, regardless of whether they are defined within the domain-specific set or not.
-*/
-const ATTR_ERROR_TYPE$2 = "error.type";
-/**
-* The exception message.
-*
-* @example Division by zero
-* @example Can't convert 'int' object to str implicitly
-*
-* @note > [!WARNING]
-*
-* > This attribute may contain sensitive information.
-*/
-const ATTR_EXCEPTION_MESSAGE = "exception.message";
-/**
-* A stacktrace as a string in the natural representation for the language runtime. The representation is to be determined and documented by each language SIG.
-*
-* @example "Exception in thread "main" java.lang.RuntimeException: Test exception\\n at com.example.GenerateTrace.methodB(GenerateTrace.java:13)\\n at com.example.GenerateTrace.methodA(GenerateTrace.java:9)\\n at com.example.GenerateTrace.main(GenerateTrace.java:5)\\n"
-*/
-const ATTR_EXCEPTION_STACKTRACE = "exception.stacktrace";
-/**
-* The type of the exception (its fully-qualified class name, if applicable). The dynamic type of the exception should be preferred over the static type in languages that support it.
-*
-* @example java.net.ConnectException
-* @example OSError
-*
-* @note If the recorded exception type is a wrapper that is not meaningful for
-* failure classification, instrumentation **MAY** use the type of the inner
-* exception instead. For example, in Go, errors created with `fmt.Errorf`
-* using `%w` **MAY** be unwrapped when the wrapper type does not help
-* classify the failure.
-*/
-const ATTR_EXCEPTION_TYPE = "exception.type";
-/**
-* Logical name of the service.
-*
-* @example shoppingcart
-*
-* @note **MUST** be the same for all instances of horizontally scaled services. If the value was not specified, SDKs **MUST** fallback to `unknown_service:` concatenated with the process executable name, e.g. `unknown_service:bash`. If the process executable name is not available, the value **MUST** be set to `unknown_service`.
-* The process executable name is the name of the process executable, the same value as described by the [`process.executable.name`](process.md) resource attribute.
-*/
-const ATTR_SERVICE_NAME = "service.name";
-/**
-* The language of the telemetry SDK.
-*/
-const ATTR_TELEMETRY_SDK_LANGUAGE = "telemetry.sdk.language";
-/**
-* Enum value "nodejs" for attribute {@link ATTR_TELEMETRY_SDK_LANGUAGE}.
-*
-* [Node.js](https://opentelemetry.io/docs/languages/js/)
-*/
-const TELEMETRY_SDK_LANGUAGE_VALUE_NODEJS = "nodejs";
-/**
-* The name of the telemetry SDK as defined above.
-*
-* @example opentelemetry
-*
-* @note The OpenTelemetry SDK **MUST** set the `telemetry.sdk.name` attribute to `opentelemetry`.
-* If another SDK, like a fork or a vendor-provided implementation, is used, this SDK **MUST** set the
-* `telemetry.sdk.name` attribute to the fully-qualified class or module name of this SDK's main entry point
-* or another suitable identifier depending on the language.
-* The identifier `opentelemetry` is reserved and **MUST NOT** be used in this case.
-* All custom identifiers **SHOULD** be stable across different versions of an implementation.
-*/
-const ATTR_TELEMETRY_SDK_NAME = "telemetry.sdk.name";
-/**
-* The version string of the telemetry SDK.
-*
-* @example 1.2.3
-*/
-const ATTR_TELEMETRY_SDK_VERSION = "telemetry.sdk.version";
-
-//#region src/platform/node/sdk-info.ts
-/** Constants describing the SDK in use */
-const SDK_INFO = {
-	[ATTR_TELEMETRY_SDK_NAME]: "opentelemetry",
-	[ATTR_PROCESS_RUNTIME_NAME]: "node",
-	[ATTR_TELEMETRY_SDK_LANGUAGE]: TELEMETRY_SDK_LANGUAGE_VALUE_NODEJS,
-	[ATTR_TELEMETRY_SDK_VERSION]: VERSION$3
-};
-
-//#region src/index.ts
-const internal = { _export };
-
-//#region src/aggregator/LastValue.ts
-var LastValueAccumulation = class {
-	startTime;
-	_current;
-	sampleTime;
-	constructor(startTime, current = 0, sampleTime = [0, 0]) {
-		this.startTime = startTime;
-		this._current = current;
-		this.sampleTime = sampleTime;
-	}
-	record(value) {
-		this._current = value;
-		this.sampleTime = millisToHrTime(Date.now());
-	}
-	setStartTime(startTime) {
-		this.startTime = startTime;
-	}
-	toPointValue() {
-		return this._current;
-	}
-};
-/** Basic aggregator which calculates a LastValue from individual measurements. */
-var LastValueAggregator = class {
-	kind = 2;
-	createAccumulation(startTime) {
-		return new LastValueAccumulation(startTime);
-	}
-	/**
-	* Returns the result of the merge of the given accumulations.
-	*
-	* Return the newly captured (delta) accumulation for LastValueAggregator.
-	*/
-	merge(previous, delta) {
-		const latestAccumulation = hrTimeToMicroseconds(delta.sampleTime) >= hrTimeToMicroseconds(previous.sampleTime) ? delta : previous;
-		return new LastValueAccumulation(previous.startTime, latestAccumulation.toPointValue(), latestAccumulation.sampleTime);
-	}
-	/**
-	* Returns a new DELTA aggregation by comparing two cumulative measurements.
-	*
-	* A delta aggregation is not meaningful to LastValueAggregator, just return
-	* the newly captured (delta) accumulation for LastValueAggregator.
-	*/
-	diff(previous, current) {
-		const latestAccumulation = hrTimeToMicroseconds(current.sampleTime) >= hrTimeToMicroseconds(previous.sampleTime) ? current : previous;
-		return new LastValueAccumulation(current.startTime, latestAccumulation.toPointValue(), latestAccumulation.sampleTime);
-	}
-	toMetricData(descriptor, aggregationTemporality, accumulationByAttributes, endTime) {
-		return {
-			descriptor,
-			aggregationTemporality,
-			dataPointType: 2,
-			dataPoints: accumulationByAttributes.map(([attributes, accumulation]) => {
-				return {
-					attributes,
-					startTime: accumulation.startTime,
-					endTime,
-					value: accumulation.toPointValue()
-				};
-			})
-		};
-	}
-};
-
-//#region src/aggregator/Sum.ts
-var SumAccumulation = class {
-	startTime;
-	monotonic;
-	_current;
-	reset;
-	constructor(startTime, monotonic, current = 0, reset = false) {
-		this.startTime = startTime;
-		this.monotonic = monotonic;
-		this._current = current;
-		this.reset = reset;
-	}
-	record(value) {
-		if (this.monotonic && value < 0) return;
-		this._current += value;
-	}
-	setStartTime(startTime) {
-		this.startTime = startTime;
-	}
-	toPointValue() {
-		return this._current;
-	}
-};
-/** Basic aggregator which calculates a Sum from individual measurements. */
-var SumAggregator = class {
-	kind = 1;
-	monotonic;
-	constructor(monotonic) {
-		this.monotonic = monotonic;
-	}
-	createAccumulation(startTime) {
-		return new SumAccumulation(startTime, this.monotonic);
-	}
-	/**
-	* Returns the result of the merge of the given accumulations.
-	*/
-	merge(previous, delta) {
-		const prevPv = previous.toPointValue();
-		const deltaPv = delta.toPointValue();
-		if (delta.reset) return new SumAccumulation(delta.startTime, this.monotonic, deltaPv, delta.reset);
-		return new SumAccumulation(previous.startTime, this.monotonic, prevPv + deltaPv);
-	}
-	/**
-	* Returns a new DELTA aggregation by comparing two cumulative measurements.
-	*/
-	diff(previous, current) {
-		const prevPv = previous.toPointValue();
-		const currPv = current.toPointValue();
-		/**
-		* If the SumAggregator is a monotonic one and the previous point value is
-		* greater than the current one, a reset is deemed to be happened.
-		* Return the current point value to prevent the value from been reset.
-		*/
-		if (this.monotonic && prevPv > currPv) return new SumAccumulation(current.startTime, this.monotonic, currPv, true);
-		return new SumAccumulation(current.startTime, this.monotonic, currPv - prevPv);
-	}
-	toMetricData(descriptor, aggregationTemporality, accumulationByAttributes, endTime) {
-		return {
-			descriptor,
-			aggregationTemporality,
-			dataPointType: 3,
-			dataPoints: accumulationByAttributes.map(([attributes, accumulation]) => {
-				return {
-					attributes,
-					startTime: accumulation.startTime,
-					endTime,
-					value: accumulation.toPointValue()
-				};
-			}),
-			isMonotonic: this.monotonic
-		};
-	}
-};
-
-//#region src/view/Aggregation.ts
+// src/view/Aggregation.ts
 /**
 * The default drop aggregation.
 */
@@ -49022,7 +49060,7 @@ var ExplicitBucketHistogramAggregation = class {
 		boundaries = boundaries.concat();
 		boundaries = boundaries.sort((a, b) => a - b);
 		const minusInfinityIndex = boundaries.lastIndexOf(-Infinity);
-		let infinityIndex = boundaries.indexOf(Infinity);
+		let infinityIndex = boundaries.indexOf(1e400);
 		if (infinityIndex === -1) infinityIndex = void 0;
 		this._boundaries = boundaries.slice(minusInfinityIndex + 1, infinityIndex);
 		this._recordMinMax = recordMinMax;
@@ -49071,7 +49109,7 @@ const LAST_VALUE_AGGREGATION = new LastValueAggregation();
 const HISTOGRAM_AGGREGATION = new HistogramAggregation();
 const DEFAULT_AGGREGATION$1 = new DefaultAggregation();
 
-//#region src/view/AggregationOption.ts
+// src/view/AggregationOption.ts
 let AggregationType = /* @__PURE__ */ function(AggregationType) {
 	AggregationType[AggregationType["DEFAULT"] = 0] = "DEFAULT";
 	AggregationType[AggregationType["DROP"] = 1] = "DROP";
@@ -49100,13 +49138,13 @@ function toAggregation(option) {
 	}
 }
 
-//#region src/export/AggregationSelector.ts
+// src/export/AggregationSelector.ts
 const DEFAULT_AGGREGATION_SELECTOR = (_instrumentType) => {
 	return { type: 0 };
 };
 const DEFAULT_AGGREGATION_TEMPORALITY_SELECTOR = (_instrumentType) => 1;
 
-//#region src/semconv.ts
+// src/semconv.ts
 /**
 * A name uniquely identifying the instance of the OpenTelemetry component within its containing SDK instance.
 *
@@ -49189,7 +49227,7 @@ const METRIC_OTEL_SDK_METRIC_READER_COLLECTION_DURATION = "otel.sdk.metric_reade
 */
 const ATTR_ERROR_TYPE$1 = "error.type";
 
-//#region src/export/MetricReaderMetrics.ts
+// src/export/MetricReaderMetrics.ts
 const componentCounter$2 = /* @__PURE__ */ new Map();
 /**
 * Generates `otel.sdk.metric_reader.*` self-observability metrics.
@@ -49220,10 +49258,10 @@ var MetricReaderMetrics = class {
 	}
 };
 
-//#region src/version.ts
-const VERSION$2 = "3.1.1";
+// src/version.ts
+const VERSION$2 = "3.2.0";
 
-//#region src/export/MetricReader.ts
+// src/export/MetricReader.ts
 /**
 * A registered reader of metrics that, when linked to a {@link MetricProducer}, offers global
 * control over metrics.
@@ -49307,7 +49345,7 @@ var MetricReader = class {
 	}
 };
 
-//#region src/export/MetricDataSplitter.ts
+// src/export/MetricDataSplitter.ts
 /**
 * Splits a ResourceMetrics object into smaller ResourceMetrics objects
 * such that no batch exceeds maxExportBatchSize data points.
@@ -49374,7 +49412,7 @@ function splitMetricData(resourceMetrics, maxExportBatchSize) {
 	return batches;
 }
 
-//#region src/export/PeriodicExportingMetricReader.ts
+// src/export/PeriodicExportingMetricReader.ts
 /**
 * {@link MetricReader} which collects metrics based on a user-configurable time interval, and passes the metrics to
 * the configured {@link PushMetricExporter}
@@ -49506,7 +49544,131 @@ function unrefTimer$1(timer) {
 	if (typeof handle !== "number") handle.unref?.();
 }
 
-//#region src/view/AttributesProcessor.ts
+// src/detectors/platform/node/default-service-name.ts
+let serviceName;
+/**
+* Returns the default service name for OpenTelemetry resources:
+* "unknown_service:<process.argv0>", or "unknown_service" when the
+* process name is unavailable.
+*/
+function defaultServiceName() {
+	if (serviceName === void 0) try {
+		const argv0 = globalThis.process.argv0;
+		serviceName = argv0 ? `unknown_service:${argv0}` : "unknown_service";
+	} catch {
+		serviceName = "unknown_service";
+	}
+	return serviceName;
+}
+
+// src/utils.ts
+const isPromiseLike = (val) => {
+	return val !== null && typeof val === "object" && typeof val.then === "function";
+};
+
+// src/ResourceImpl.ts
+var ResourceImpl = class ResourceImpl {
+	_rawAttributes;
+	_asyncAttributesPending = false;
+	_schemaUrl;
+	_memoizedAttributes;
+	static FromAttributeList(attributes, options) {
+		const res = new ResourceImpl({}, options);
+		res._rawAttributes = guardedRawAttributes(attributes);
+		res._asyncAttributesPending = attributes.filter(([_, val]) => isPromiseLike(val)).length > 0;
+		return res;
+	}
+	constructor(resource, options) {
+		const attributes = resource.attributes ?? {};
+		this._rawAttributes = Object.entries(attributes).map(([k, v]) => {
+			if (isPromiseLike(v)) this._asyncAttributesPending = true;
+			return [k, v];
+		});
+		this._rawAttributes = guardedRawAttributes(this._rawAttributes);
+		this._schemaUrl = validateSchemaUrl(options?.schemaUrl);
+	}
+	get asyncAttributesPending() {
+		return this._asyncAttributesPending;
+	}
+	async waitForAsyncAttributes() {
+		if (!this.asyncAttributesPending) return;
+		for (let i = 0; i < this._rawAttributes.length; i++) {
+			const [k, v] = this._rawAttributes[i];
+			this._rawAttributes[i] = [k, isPromiseLike(v) ? await v : v];
+		}
+		this._asyncAttributesPending = false;
+	}
+	get attributes() {
+		if (this.asyncAttributesPending) diag.error("Accessing resource attributes before async attributes settled");
+		if (this._memoizedAttributes) return this._memoizedAttributes;
+		const attrs = {};
+		for (const [k, v] of this._rawAttributes) {
+			if (isPromiseLike(v)) {
+				diag.debug(`Unsettled resource attribute ${k} skipped`);
+				continue;
+			}
+			if (Object.hasOwn(attrs, k)) ; else if (v == null) ; else if (k.length === 0) diag.warn("dropping invalid resource attribute key: <empty string>");
+			else if (!isSimpleAttributeValue(v)) diag.warn(`dropping invalid resource attribute value for key "${k}"`);
+			else attrs[k] = v;
+		}
+		if (!this._asyncAttributesPending) this._memoizedAttributes = attrs;
+		return attrs;
+	}
+	getRawAttributes() {
+		return this._rawAttributes;
+	}
+	get schemaUrl() {
+		return this._schemaUrl;
+	}
+	merge(resource) {
+		if (resource == null) return this;
+		const mergedSchemaUrl = mergeSchemaUrl(this, resource);
+		const mergedOptions = mergedSchemaUrl ? { schemaUrl: mergedSchemaUrl } : void 0;
+		return ResourceImpl.FromAttributeList([...resource.getRawAttributes(), ...this.getRawAttributes()], mergedOptions);
+	}
+};
+/**
+* Create a `Resource` from the given attributes object.
+*
+* Only *simple* attributes are supported: string, bool, number, and homogeneous
+* arrays of these three scalar types. Complex attribute values will be
+* dropped with a warning. (See OTEP 4485.)
+*/
+function resourceFromAttributes(attributes, options) {
+	return ResourceImpl.FromAttributeList(Object.entries(attributes), options);
+}
+function defaultResource() {
+	return resourceFromAttributes({
+		[ATTR_SERVICE_NAME]: defaultServiceName(),
+		[ATTR_TELEMETRY_SDK_LANGUAGE]: SDK_INFO[ATTR_TELEMETRY_SDK_LANGUAGE],
+		[ATTR_TELEMETRY_SDK_NAME]: SDK_INFO[ATTR_TELEMETRY_SDK_NAME],
+		[ATTR_TELEMETRY_SDK_VERSION]: SDK_INFO[ATTR_TELEMETRY_SDK_VERSION]
+	});
+}
+function guardedRawAttributes(attributes) {
+	return attributes.map(([k, v]) => {
+		if (isPromiseLike(v)) return [k, v.then((val) => val, (err) => {
+			diag.debug("promise rejection for resource attribute: %s - %s", k, err);
+		})];
+		return [k, v];
+	});
+}
+function validateSchemaUrl(schemaUrl) {
+	if (typeof schemaUrl === "string" || schemaUrl === void 0) return schemaUrl;
+	diag.warn("Schema URL must be string or undefined, got %s. Schema URL will be ignored.", schemaUrl);
+}
+function mergeSchemaUrl(old, updating) {
+	const oldSchemaUrl = old?.schemaUrl;
+	const updatingSchemaUrl = updating?.schemaUrl;
+	const isOldEmpty = oldSchemaUrl === void 0 || oldSchemaUrl === "";
+	const isUpdatingEmpty = updatingSchemaUrl === void 0 || updatingSchemaUrl === "";
+	if (isOldEmpty) return updatingSchemaUrl;
+	if (isUpdatingEmpty) return oldSchemaUrl;
+	if (oldSchemaUrl === updatingSchemaUrl) return oldSchemaUrl;
+	diag.warn("Schema URL merge conflict: old resource has \"%s\", updating resource has \"%s\". Resulting resource will have undefined Schema URL.", oldSchemaUrl, updatingSchemaUrl);
+}
+
+// src/view/AttributesProcessor.ts
 var NoopAttributesProcessor = class {
 	process(incoming, _context) {
 		return incoming;
@@ -49543,16 +49705,59 @@ function createMultiAttributesProcessor(processors) {
 }
 const NOOP = new NoopAttributesProcessor();
 
-//#region src/view/ViewRegistry.ts
+// src/view/ViewRegistry.ts
 var ViewRegistry = class {
 	_registeredViews = [];
+	_viewMatchingMode;
+	constructor(viewMatchingMode = "independent") {
+		if (viewMatchingMode !== "independent" && viewMatchingMode !== "composable") {
+			diag.warn(`Unsupported viewMatchingMode "${String(viewMatchingMode)}", falling back to "independent"`);
+			this._viewMatchingMode = "independent";
+		} else this._viewMatchingMode = viewMatchingMode;
+	}
 	addView(view) {
 		this._registeredViews.push(view);
 	}
 	findViews(instrument, meter) {
-		return this._registeredViews.filter((registeredView) => {
+		const views = this._registeredViews.filter((registeredView) => {
 			return this._matchInstrument(registeredView.instrumentSelector, instrument) && this._matchMeter(registeredView.meterSelector, meter);
 		});
+		if (this._viewMatchingMode === "composable" && views.length > 1) return this._composeViews(views);
+		return views;
+	}
+	_composeViews(matchingViews) {
+		const configuredNames = /* @__PURE__ */ new Map();
+		for (const view of matchingViews) if (view.name != null) configuredNames.set(view.name.toLowerCase(), view.name);
+		if (configuredNames.size === 0) return [this._composeStreamGroup(void 0, matchingViews)];
+		const composed = [];
+		for (const [canonicalName, targetName] of configuredNames) {
+			const group = matchingViews.filter((view) => view.name == null || view.name.toLowerCase() === canonicalName);
+			composed.push(this._composeStreamGroup(targetName, group));
+		}
+		return composed;
+	}
+	_composeStreamGroup(targetName, group) {
+		let description;
+		let aggregation = DEFAULT_AGGREGATION$1;
+		let aggregationCardinalityLimit;
+		const attributesProcessors = [];
+		for (const view of group) {
+			if (view.description != null) description = view.description;
+			if (view.hasExplicitAggregation) aggregation = view.aggregation;
+			if (view.aggregationCardinalityLimit != null) aggregationCardinalityLimit = view.aggregationCardinalityLimit;
+			if (view.attributesProcessors != null) attributesProcessors.push(...view.attributesProcessors);
+		}
+		let attributesProcessor;
+		if (attributesProcessors.length === 0) attributesProcessor = createNoopAttributesProcessor();
+		else if (attributesProcessors.length === 1) attributesProcessor = attributesProcessors[0];
+		else attributesProcessor = createMultiAttributesProcessor(attributesProcessors);
+		return {
+			name: targetName,
+			description,
+			aggregation,
+			attributesProcessor,
+			aggregationCardinalityLimit
+		};
 	}
 	_matchInstrument(selector, instrument) {
 		return (selector.getType() === void 0 || instrument.type === selector.getType()) && selector.getNameFilter().match(instrument.name) && selector.getUnitFilter().match(instrument.unit);
@@ -49562,7 +49767,7 @@ var ViewRegistry = class {
 	}
 };
 
-//#region src/InstrumentDescriptor.ts
+// src/InstrumentDescriptor.ts
 function createInstrumentDescriptor(name, type, options) {
 	if (!isValidName(name)) diag.warn(`Invalid metric name: "${name}". The metric name should be a ASCII string with a length no greater than 255 characters.`);
 	return {
@@ -49592,7 +49797,7 @@ function isValidName(name) {
 	return NAME_REGEXP.test(name);
 }
 
-//#region src/Instruments.ts
+// src/Instruments.ts
 var SyncInstrument = class {
 	_writableMetricStorage;
 	_descriptor;
@@ -49696,7 +49901,7 @@ function isObservableInstrument(it) {
 	return it instanceof ObservableInstrument;
 }
 
-//#region src/Meter.ts
+// src/Meter.ts
 /**
 * This class implements the {@link IMeter} interface.
 */
@@ -49775,7 +49980,7 @@ var Meter = class {
 	}
 };
 
-//#region src/state/MetricStorage.ts
+// src/state/MetricStorage.ts
 /**
 * Internal interface.
 *
@@ -49799,7 +50004,7 @@ var MetricStorage = class {
 	}
 };
 
-//#region src/state/HashMap.ts
+// src/state/HashMap.ts
 var HashMap = class {
 	_valueMap = /* @__PURE__ */ new Map();
 	_keyMap = /* @__PURE__ */ new Map();
@@ -49858,7 +50063,7 @@ var AttributeHashMap = class extends HashMap {
 	}
 };
 
-//#region src/state/DeltaMetricProcessor.ts
+// src/state/DeltaMetricProcessor.ts
 /**
 * Internal interface.
 *
@@ -49928,7 +50133,7 @@ var DeltaMetricProcessor = class {
 	}
 };
 
-//#region src/state/TemporalMetricProcessor.ts
+// src/state/TemporalMetricProcessor.ts
 /**
 * Internal interface.
 *
@@ -50022,7 +50227,7 @@ function AttributesMapToAccumulationRecords(map) {
 	return Array.from(map.entries());
 }
 
-//#region src/state/AsyncMetricStorage.ts
+// src/state/AsyncMetricStorage.ts
 /**
 * Internal interface.
 *
@@ -50062,7 +50267,7 @@ var AsyncMetricStorage = class extends MetricStorage {
 	}
 };
 
-//#region src/view/RegistrationConflicts.ts
+// src/view/RegistrationConflicts.ts
 function getIncompatibilityDetails(existing, otherDescriptor) {
 	let incompatibility = "";
 	if (existing.unit !== otherDescriptor.unit) incompatibility += `\t- Unit '${existing.unit}' does not match '${otherDescriptor.unit}'\n`;
@@ -50105,7 +50310,7 @@ function getConflictResolutionRecipe(existing, otherDescriptor) {
 	return "";
 }
 
-//#region src/state/MetricStorageRegistry.ts
+// src/state/MetricStorageRegistry.ts
 /**
 * Internal class for storing {@link MetricStorage}
 */
@@ -50170,7 +50375,7 @@ var MetricStorageRegistry = class MetricStorageRegistry {
 	}
 };
 
-//#region src/state/MultiWritableMetricStorage.ts
+// src/state/MultiWritableMetricStorage.ts
 /**
 * Internal interface.
 */
@@ -50188,7 +50393,7 @@ var MultiMetricStorage = class {
 	}
 };
 
-//#region src/ObservableResult.ts
+// src/ObservableResult.ts
 /**
 * The class implements {@link ObservableResult} interface.
 */
@@ -50250,7 +50455,7 @@ var BatchObservableResultImpl = class {
 	}
 };
 
-//#region src/state/ObservableRegistry.ts
+// src/state/ObservableRegistry.ts
 /**
 * An internal interface for managing ObservableCallbacks.
 *
@@ -50336,7 +50541,7 @@ var ObservableRegistry = class {
 	}
 };
 
-//#region src/state/SyncMetricStorage.ts
+// src/state/SyncMetricStorage.ts
 /**
 * Internal interface.
 *
@@ -50372,7 +50577,7 @@ var SyncMetricStorage = class extends MetricStorage {
 	}
 };
 
-//#region src/state/MeterSharedState.ts
+// src/state/MeterSharedState.ts
 /**
 * An internal record for shared meter provider states.
 */
@@ -50448,17 +50653,18 @@ var MeterSharedState = class {
 	}
 };
 
-//#region src/state/MeterProviderSharedState.ts
+// src/state/MeterProviderSharedState.ts
 /**
 * An internal record for shared meter provider states.
 */
 var MeterProviderSharedState = class {
-	viewRegistry = new ViewRegistry();
+	viewRegistry;
 	metricCollectors = [];
 	meterSharedStates = /* @__PURE__ */ new Map();
 	resource;
-	constructor(resource) {
+	constructor(resource, viewMatchingMode = "independent") {
 		this.resource = resource;
+		this.viewRegistry = new ViewRegistry(viewMatchingMode);
 	}
 	getMeterSharedState(instrumentationScope) {
 		const id = instrumentationScopeId(instrumentationScope);
@@ -50476,7 +50682,7 @@ var MeterProviderSharedState = class {
 	}
 };
 
-//#region src/state/MetricCollector.ts
+// src/state/MetricCollector.ts
 /**
 * An internal opaque interface that the MetricReader receives as
 * MetricProducer. It acts as the storage key to the internal metric stream
@@ -50534,7 +50740,33 @@ var MetricCollector = class {
 	}
 };
 
-//#region src/view/Predicate.ts
+// src/settleAll.ts
+/**
+* Calls every function and waits until all returned promises have settled, so
+* that one failure, synchronous or asynchronous, does not cut the others short.
+*
+* Rejects with the first failure in call order. Any further failures are
+* passed to the global error handler.
+*/
+async function settleAll$1(fns) {
+	const results = await Promise.allSettled(fns.map(callSafely$1));
+	let failure;
+	for (const result of results) {
+		if (result.status === "fulfilled") continue;
+		if (failure === void 0) failure = result;
+		else globalErrorHandler(result.reason);
+	}
+	if (failure !== void 0) throw failure.reason;
+}
+function callSafely$1(fn) {
+	try {
+		return fn();
+	} catch (err) {
+		return Promise.reject(err);
+	}
+}
+
+// src/view/Predicate.ts
 const ESCAPE = /[\^$\\.+?()[\]{}|]/g;
 /**
 * Wildcard pattern predicate, supports patterns like `*`, `foo*`, `*bar`.
@@ -50576,7 +50808,7 @@ var ExactPredicate = class {
 	}
 };
 
-//#region src/view/InstrumentSelector.ts
+// src/view/InstrumentSelector.ts
 var InstrumentSelector = class {
 	_nameFilter;
 	_type;
@@ -50597,7 +50829,7 @@ var InstrumentSelector = class {
 	}
 };
 
-//#region src/view/MeterSelector.ts
+// src/view/MeterSelector.ts
 var MeterSelector = class {
 	_nameFilter;
 	_versionFilter;
@@ -50621,7 +50853,7 @@ var MeterSelector = class {
 	}
 };
 
-//#region src/view/View.ts
+// src/view/View.ts
 function isSelectorNotProvided(options) {
 	return options.instrumentName == null && options.instrumentType == null && options.instrumentUnit == null && options.meterName == null && options.meterVersion == null && options.meterSchemaUrl == null;
 }
@@ -50640,6 +50872,10 @@ var View = class {
 	instrumentSelector;
 	meterSelector;
 	aggregationCardinalityLimit;
+	/** @internal */
+	hasExplicitAggregation;
+	/** @internal */
+	attributesProcessors;
 	/**
 	* Create a new {@link View} instance.
 	*
@@ -50698,10 +50934,14 @@ var View = class {
 	*/
 	constructor(viewOptions) {
 		validateViewOptions(viewOptions);
-		if (viewOptions.attributesProcessors != null) this.attributesProcessor = createMultiAttributesProcessor(viewOptions.attributesProcessors);
-		else this.attributesProcessor = createNoopAttributesProcessor();
+		if (viewOptions.attributesProcessors != null) {
+			const processors = viewOptions.attributesProcessors.slice();
+			this.attributesProcessors = processors;
+			this.attributesProcessor = createMultiAttributesProcessor(processors);
+		} else this.attributesProcessor = createNoopAttributesProcessor();
 		this.name = viewOptions.name;
 		this.description = viewOptions.description;
+		this.hasExplicitAggregation = viewOptions.aggregation != null;
 		this.aggregation = toAggregation(viewOptions.aggregation ?? { type: 0 });
 		this.instrumentSelector = new InstrumentSelector({
 			name: viewOptions.instrumentName,
@@ -50717,139 +50957,15 @@ var View = class {
 	}
 };
 
-//#region src/utils.ts
-const isPromiseLike = (val) => {
-	return val !== null && typeof val === "object" && typeof val.then === "function";
-};
-
-//#region src/detectors/platform/node/default-service-name.ts
-let serviceName;
-/**
-* Returns the default service name for OpenTelemetry resources:
-* "unknown_service:<process.argv0>", or "unknown_service" when the
-* process name is unavailable.
-*/
-function defaultServiceName() {
-	if (serviceName === void 0) try {
-		const argv0 = globalThis.process.argv0;
-		serviceName = argv0 ? `unknown_service:${argv0}` : "unknown_service";
-	} catch {
-		serviceName = "unknown_service";
-	}
-	return serviceName;
-}
-
-//#region src/ResourceImpl.ts
-var ResourceImpl = class ResourceImpl {
-	_rawAttributes;
-	_asyncAttributesPending = false;
-	_schemaUrl;
-	_memoizedAttributes;
-	static FromAttributeList(attributes, options) {
-		const res = new ResourceImpl({}, options);
-		res._rawAttributes = guardedRawAttributes(attributes);
-		res._asyncAttributesPending = attributes.filter(([_, val]) => isPromiseLike(val)).length > 0;
-		return res;
-	}
-	constructor(resource, options) {
-		const attributes = resource.attributes ?? {};
-		this._rawAttributes = Object.entries(attributes).map(([k, v]) => {
-			if (isPromiseLike(v)) this._asyncAttributesPending = true;
-			return [k, v];
-		});
-		this._rawAttributes = guardedRawAttributes(this._rawAttributes);
-		this._schemaUrl = validateSchemaUrl(options?.schemaUrl);
-	}
-	get asyncAttributesPending() {
-		return this._asyncAttributesPending;
-	}
-	async waitForAsyncAttributes() {
-		if (!this.asyncAttributesPending) return;
-		for (let i = 0; i < this._rawAttributes.length; i++) {
-			const [k, v] = this._rawAttributes[i];
-			this._rawAttributes[i] = [k, isPromiseLike(v) ? await v : v];
-		}
-		this._asyncAttributesPending = false;
-	}
-	get attributes() {
-		if (this.asyncAttributesPending) diag.error("Accessing resource attributes before async attributes settled");
-		if (this._memoizedAttributes) return this._memoizedAttributes;
-		const attrs = {};
-		for (const [k, v] of this._rawAttributes) {
-			if (isPromiseLike(v)) {
-				diag.debug(`Unsettled resource attribute ${k} skipped`);
-				continue;
-			}
-			if (Object.hasOwn(attrs, k)) ; else if (k.length === 0) diag.warn("dropping invalid resource attribute key: <empty string>");
-			else if (!isSimpleAttributeValue(v)) diag.warn(`dropping invalid resource attribute value for key "${k}"`);
-			else attrs[k] = v;
-		}
-		if (!this._asyncAttributesPending) this._memoizedAttributes = attrs;
-		return attrs;
-	}
-	getRawAttributes() {
-		return this._rawAttributes;
-	}
-	get schemaUrl() {
-		return this._schemaUrl;
-	}
-	merge(resource) {
-		if (resource == null) return this;
-		const mergedSchemaUrl = mergeSchemaUrl(this, resource);
-		const mergedOptions = mergedSchemaUrl ? { schemaUrl: mergedSchemaUrl } : void 0;
-		return ResourceImpl.FromAttributeList([...resource.getRawAttributes(), ...this.getRawAttributes()], mergedOptions);
-	}
-};
-/**
-* Create a `Resource` from the given attributes object.
-*
-* Only *simple* attributes are supported: string, bool, number, and homogeneous
-* arrays of these three scalar types. Complex attribute values will be
-* dropped with a warning. (See OTEP 4485.)
-*/
-function resourceFromAttributes(attributes, options) {
-	return ResourceImpl.FromAttributeList(Object.entries(attributes), options);
-}
-function defaultResource() {
-	return resourceFromAttributes({
-		[ATTR_SERVICE_NAME]: defaultServiceName(),
-		[ATTR_TELEMETRY_SDK_LANGUAGE]: SDK_INFO[ATTR_TELEMETRY_SDK_LANGUAGE],
-		[ATTR_TELEMETRY_SDK_NAME]: SDK_INFO[ATTR_TELEMETRY_SDK_NAME],
-		[ATTR_TELEMETRY_SDK_VERSION]: SDK_INFO[ATTR_TELEMETRY_SDK_VERSION]
-	});
-}
-function guardedRawAttributes(attributes) {
-	return attributes.map(([k, v]) => {
-		if (isPromiseLike(v)) return [k, v.then((val) => val, (err) => {
-			diag.debug("promise rejection for resource attribute: %s - %s", k, err);
-		})];
-		return [k, v];
-	});
-}
-function validateSchemaUrl(schemaUrl) {
-	if (typeof schemaUrl === "string" || schemaUrl === void 0) return schemaUrl;
-	diag.warn("Schema URL must be string or undefined, got %s. Schema URL will be ignored.", schemaUrl);
-}
-function mergeSchemaUrl(old, updating) {
-	const oldSchemaUrl = old?.schemaUrl;
-	const updatingSchemaUrl = updating?.schemaUrl;
-	const isOldEmpty = oldSchemaUrl === void 0 || oldSchemaUrl === "";
-	const isUpdatingEmpty = updatingSchemaUrl === void 0 || updatingSchemaUrl === "";
-	if (isOldEmpty) return updatingSchemaUrl;
-	if (isUpdatingEmpty) return oldSchemaUrl;
-	if (oldSchemaUrl === updatingSchemaUrl) return oldSchemaUrl;
-	diag.warn("Schema URL merge conflict: old resource has \"%s\", updating resource has \"%s\". Resulting resource will have undefined Schema URL.", oldSchemaUrl, updatingSchemaUrl);
-}
-
-//#region src/MeterProvider.ts
+// src/MeterProvider.ts
 /**
 * This class implements the {@link MeterProvider} interface.
 */
-var MeterProvider$1 = class {
+var MeterProvider = class {
 	_sharedState;
 	_shutdown = false;
 	constructor(options) {
-		this._sharedState = new MeterProviderSharedState(options?.resource ?? defaultResource());
+		this._sharedState = new MeterProviderSharedState(options?.resource ?? defaultResource(), options?.viewMatchingMode ?? "independent");
 		if (options?.views != null && options.views.length > 0) for (const viewOption of options.views) this._sharedState.viewRegistry.addView(new View(viewOption));
 		if (options?.readers != null && options.readers.length > 0) for (const metricReader of options.readers) {
 			const collector = new MetricCollector(this._sharedState, metricReader);
@@ -50888,9 +51004,7 @@ var MeterProvider$1 = class {
 			return;
 		}
 		this._shutdown = true;
-		await Promise.all(this._sharedState.metricCollectors.map((collector) => {
-			return collector.shutdown(options);
-		}));
+		await settleAll$1(this._sharedState.metricCollectors.map((collector) => () => collector.shutdown(options)));
 	}
 	/**
 	* Notifies all registered MetricReaders to flush any buffered data.
@@ -50902,13 +51016,11 @@ var MeterProvider$1 = class {
 			diag.warn("invalid attempt to force flush after MeterProvider shutdown");
 			return;
 		}
-		await Promise.all(this._sharedState.metricCollectors.map((collector) => {
-			return collector.forceFlush(options);
-		}));
+		await settleAll$1(this._sharedState.metricCollectors.map((collector) => () => collector.forceFlush(options)));
 	}
 };
 
-//#region src/OTLPExporterBase.ts
+// src/OTLPExporterBase.ts
 var OTLPExporterBase = class {
 	_delegate;
 	constructor(delegate) {
@@ -50933,7 +51045,7 @@ var OTLPExporterBase = class {
 	}
 };
 
-//#region src/types.ts
+// src/types.ts
 /**
 * Interface for handling error
 */
@@ -50948,7 +51060,7 @@ var OTLPExporterError = class extends Error {
 	}
 };
 
-//#region src/configuration/shared-configuration.ts
+// src/configuration/shared-configuration.ts
 function validateTimeoutMillis(timeoutMillis) {
 	if (Number.isFinite(timeoutMillis) && timeoutMillis > 0) return timeoutMillis;
 	throw new Error(`Configuration: timeoutMillis is invalid, expected number greater than 0 (actual: '${timeoutMillis}')`);
@@ -50977,7 +51089,7 @@ function getSharedConfigurationDefaults() {
 	};
 }
 
-//#region src/bounded-queue-export-promise-handler.ts
+// src/bounded-queue-export-promise-handler.ts
 var BoundedQueueExportPromiseHandler = class {
 	_concurrencyLimit;
 	_sendingPromises = [];
@@ -51011,7 +51123,7 @@ function createBoundedQueueExportPromiseHandler(options) {
 	return new BoundedQueueExportPromiseHandler(options.concurrencyLimit);
 }
 
-//#region src/logging-response-handler.ts
+// src/logging-response-handler.ts
 function isPartialSuccessResponse(response) {
 	return Object.prototype.hasOwnProperty.call(response, "partialSuccess");
 }
@@ -51025,7 +51137,7 @@ function createLoggingPartialSuccessResponseHandler() {
 	} };
 }
 
-//#region src/otlp-export-delegate.ts
+// src/otlp-export-delegate.ts
 var OTLPExportDelegate = class {
 	_metrics;
 	_diagLogger;
@@ -51119,7 +51231,7 @@ function createOtlpExportDelegate(components, settings) {
 	return new OTLPExportDelegate(components.transport, components.serializer, createLoggingPartialSuccessResponseHandler(), components.promiseHandler, components.metrics, settings.timeout);
 }
 
-//#region src/semconv.ts
+// src/semconv.ts
 /**
 * [HTTP response status code](https://tools.ietf.org/html/rfc7231#section-6).
 *
@@ -51211,10 +51323,10 @@ const ATTR_SERVER_PORT = "server.port";
 */
 const ATTR_ERROR_TYPE = "error.type";
 
-//#region src/version.ts
-const VERSION$1 = "0.301.2";
+// src/version.ts
+const VERSION$1 = "0.303.0";
 
-//#region src/ExporterMetrics.ts
+// src/ExporterMetrics.ts
 const componentCounter$1 = /* @__PURE__ */ new Map();
 /**
 * Generates `otel.sdk.exporter.*` metrics.
@@ -51287,7 +51399,7 @@ var ExporterMetrics = class {
 	}
 };
 
-//#region src/OTLPMetricExporterBase.ts
+// src/OTLPMetricExporterBase.ts
 const CumulativeTemporalitySelector = () => AggregationTemporality.CUMULATIVE;
 const DeltaTemporalitySelector = (instrumentType) => {
 	switch (instrumentType) {
@@ -51347,17 +51459,7 @@ var OTLPMetricExporterBase = class extends OTLPExporterBase {
 	}
 };
 
-//#region src/semconv.ts
-/**
-* Enum value "otlp_http_metric_exporter" for attribute {@link ATTR_OTEL_COMPONENT_TYPE}.
-*
-* OTLP metric exporter over HTTP with protobuf serialization
-*
-* @experimental This enum value is experimental and is subject to breaking changes in minor releases of `@opentelemetry/semantic-conventions`.
-*/
-const OTEL_COMPONENT_TYPE_VALUE_OTLP_HTTP_METRIC_EXPORTER = "otlp_http_metric_exporter";
-
-//#region src/metrics/index.ts
+// src/metrics/index.ts
 const MetricsExporterMetricsHelper = {
 	name: "metric_data_point",
 	countItems: (request) => {
@@ -51367,23 +51469,20 @@ const MetricsExporterMetricsHelper = {
 	}
 };
 
-//#region src/trace/index.ts
+// src/trace/index.ts
 const TraceExporterMetricsHelper = {
 	name: "span",
 	countItems: (request) => request.length
 };
 
-//#region src/platform/node/base64.ts
+// src/platform/node/base64.ts
 function encodeBase64(bytes) {
 	return Buffer.from(bytes).toString("base64");
 }
 
-//#region src/common/internal.ts
+// src/common/internal.ts
 function createResource(resource, encoder) {
-	const result = {
-		attributes: toAttributes(resource.attributes, encoder),
-		droppedAttributesCount: 0
-	};
+	const result = { attributes: toAttributes(resource.attributes, encoder) };
 	const schemaUrl = resource.schemaUrl;
 	if (schemaUrl && schemaUrl !== "") result.schemaUrl = schemaUrl;
 	return result;
@@ -51395,7 +51494,7 @@ function createInstrumentationScope(scope, encoder) {
 	};
 	if (scope.attributes && Object.keys(scope.attributes).length > 0) {
 		result.attributes = toAttributes(scope.attributes, encoder);
-		result.droppedAttributesCount = scope.droppedAttributesCount ?? 0;
+		result.droppedAttributesCount = scope.droppedAttributesCount || void 0;
 	}
 	return result;
 }
@@ -51412,7 +51511,7 @@ function toAnyValue(value, encoder) {
 	const t = typeof value;
 	if (t === "string") return { stringValue: value };
 	if (t === "number") {
-		if (!Number.isInteger(value)) return { doubleValue: value };
+		if (!Number.isSafeInteger(value)) return { doubleValue: encoder.encodeDouble(value) };
 		return { intValue: value };
 	}
 	if (t === "boolean") return { boolValue: value };
@@ -51434,7 +51533,7 @@ function toAnyValue(value, encoder) {
 	return {};
 }
 
-//#region src/common/utils.ts
+// src/common/utils.ts
 function hrTimeToNanos(hrTime) {
 	const NANOSECONDS = BigInt(1e9);
 	return BigInt(Math.trunc(hrTime[0])) * NANOSECONDS + BigInt(Math.trunc(hrTime[1]));
@@ -51442,22 +51541,31 @@ function hrTimeToNanos(hrTime) {
 function encodeAsString(hrTime) {
 	return hrTimeToNanos(hrTime).toString();
 }
-const encodeTimestamp = typeof BigInt !== "undefined" ? encodeAsString : hrTimeToNanoseconds;
 function identity(value) {
 	return value;
 }
 /**
+* The ProtoJSON mapping represents NaN, Infinity and -Infinity as the strings
+* "NaN", "Infinity" and "-Infinity". JSON.stringify() would write them as
+* null, which is not a valid double and makes receivers reject the request.
+*/
+function encodeDoubleAsJson(value) {
+	return Number.isFinite(value) ? value : String(value);
+}
+/**
 * Encoder for JSON format.
-* Uses string timestamps, hex for span/trace IDs, and base64 for Uint8Array.
+* Uses string timestamps, hex for span/trace IDs, base64 for Uint8Array, and
+* strings for non-finite doubles.
 */
 const JSON_ENCODER = {
-	encodeHrTime: encodeTimestamp,
+	encodeHrTime: typeof BigInt !== "undefined" ? encodeAsString : hrTimeToNanoseconds,
 	encodeSpanContext: identity,
 	encodeOptionalSpanContext: identity,
-	encodeUint8Array: encodeBase64
+	encodeUint8Array: encodeBase64,
+	encodeDouble: encodeDoubleAsJson
 };
 
-//#region src/metrics/internal.ts
+// src/metrics/internal.ts
 function toResourceMetrics(resourceMetrics, encoder) {
 	const processedResource = createResource(resourceMetrics.resource, encoder);
 	return {
@@ -51476,8 +51584,8 @@ function toScopeMetrics(scopeMetrics, encoder) {
 function toMetric(metricData, encoder) {
 	const out = {
 		name: metricData.descriptor.name,
-		description: metricData.descriptor.description,
-		unit: metricData.descriptor.unit
+		description: metricData.descriptor.description || void 0,
+		unit: metricData.descriptor.unit || void 0
 	};
 	const aggregationTemporality = toAggregationTemporality(metricData.aggregationTemporality);
 	switch (metricData.dataPointType) {
@@ -51514,7 +51622,7 @@ function toSingularDataPoint(dataPoint, valueType, encoder) {
 		case ValueType.INT:
 			out.asInt = dataPoint.value;
 			break;
-		case ValueType.DOUBLE: out.asDouble = dataPoint.value;
+		case ValueType.DOUBLE: out.asDouble = encoder.encodeDouble(dataPoint.value);
 	}
 	return out;
 }
@@ -51531,9 +51639,9 @@ function toHistogramDataPoints(metricData, encoder) {
 			bucketCounts: histogram.buckets.counts,
 			explicitBounds: histogram.buckets.boundaries,
 			count: histogram.count,
-			sum: histogram.sum,
-			min: histogram.min,
-			max: histogram.max,
+			sum: encodeOptionalDouble(histogram.sum, encoder),
+			min: encodeOptionalDouble(histogram.min, encoder),
+			max: encodeOptionalDouble(histogram.max, encoder),
 			startTimeUnixNano: encoder.encodeHrTime(dataPoint.startTime),
 			timeUnixNano: encoder.encodeHrTime(dataPoint.endTime)
 		};
@@ -51545,9 +51653,9 @@ function toExponentialHistogramDataPoints(metricData, encoder) {
 		return {
 			attributes: toAttributes(dataPoint.attributes, encoder),
 			count: histogram.count,
-			min: histogram.min,
-			max: histogram.max,
-			sum: histogram.sum,
+			min: encodeOptionalDouble(histogram.min, encoder),
+			max: encodeOptionalDouble(histogram.max, encoder),
+			sum: encodeOptionalDouble(histogram.sum, encoder),
 			positive: {
 				offset: histogram.positive.offset,
 				bucketCounts: histogram.positive.bucketCounts
@@ -51563,6 +51671,9 @@ function toExponentialHistogramDataPoints(metricData, encoder) {
 		};
 	});
 }
+function encodeOptionalDouble(value, encoder) {
+	return value === void 0 ? void 0 : encoder.encodeDouble(value);
+}
 function toAggregationTemporality(temporality) {
 	switch (temporality) {
 		case AggregationTemporality.DELTA: return 1;
@@ -51573,7 +51684,7 @@ function createExportMetricsServiceRequest(resourceMetrics, encoder) {
 	return { resourceMetrics: resourceMetrics.map((metrics) => toResourceMetrics(metrics, encoder)) };
 }
 
-//#region src/metrics/json/metrics.ts
+// src/metrics/json/metrics.ts
 const JsonMetricsSerializer = {
 	serializeRequest: (arg) => {
 		const request = createExportMetricsServiceRequest([arg], JSON_ENCODER);
@@ -51591,7 +51702,7 @@ const JsonMetricsSerializer = {
 	}
 };
 
-//#region src/trace/internal.ts
+// src/trace/internal.ts
 const SPAN_FLAGS_CONTEXT_HAS_IS_REMOTE_MASK = 256;
 const SPAN_FLAGS_CONTEXT_IS_REMOTE_MASK = 512;
 /**
@@ -51617,15 +51728,15 @@ function sdkSpanToOtlpSpan(span, encoder) {
 		startTimeUnixNano: encoder.encodeHrTime(span.startTime),
 		endTimeUnixNano: encoder.encodeHrTime(span.endTime),
 		attributes: toAttributes(span.attributes, encoder),
-		droppedAttributesCount: span.droppedAttributesCount,
-		events: span.events.map((event) => toOtlpSpanEvent(event, encoder)),
-		droppedEventsCount: span.droppedEventsCount,
+		droppedAttributesCount: span.droppedAttributesCount || void 0,
+		events: span.events.length > 0 ? span.events.map((event) => toOtlpSpanEvent(event, encoder)) : void 0,
+		droppedEventsCount: span.droppedEventsCount || void 0,
 		status: {
-			code: status.code,
+			code: status.code || void 0,
 			message: status.message
 		},
-		links: span.links.map((link) => toOtlpLink(link, encoder)),
-		droppedLinksCount: span.droppedLinksCount,
+		links: span.links.length > 0 ? span.links.map((link) => toOtlpLink(link, encoder)) : void 0,
+		droppedLinksCount: span.droppedLinksCount || void 0,
 		flags: buildSpanFlagsFrom(ctx.traceFlags, span.parentSpanContext?.isRemote)
 	};
 }
@@ -51635,7 +51746,7 @@ function toOtlpLink(link, encoder) {
 		spanId: encoder.encodeSpanContext(link.context.spanId),
 		traceId: encoder.encodeSpanContext(link.context.traceId),
 		traceState: link.context.traceState?.serialize(),
-		droppedAttributesCount: link.droppedAttributesCount || 0,
+		droppedAttributesCount: link.droppedAttributesCount || void 0,
 		flags: buildSpanFlagsFrom(link.context.traceFlags, link.context.isRemote)
 	};
 }
@@ -51644,7 +51755,7 @@ function toOtlpSpanEvent(timedEvent, encoder) {
 		attributes: timedEvent.attributes ? toAttributes(timedEvent.attributes, encoder) : [],
 		name: timedEvent.name,
 		timeUnixNano: encoder.encodeHrTime(timedEvent.time),
-		droppedAttributesCount: timedEvent.droppedAttributesCount || 0
+		droppedAttributesCount: timedEvent.droppedAttributesCount || void 0
 	};
 }
 function createExportTraceServiceRequest(spans, encoder) {
@@ -51702,7 +51813,7 @@ function spanRecordsToResourceSpans(readableSpans, encoder) {
 	return out;
 }
 
-//#region src/trace/json/trace.ts
+// src/trace/json/trace.ts
 const JsonTraceSerializer = {
 	serializeRequest: (arg) => {
 		const request = createExportTraceServiceRequest(arg, JSON_ENCODER);
@@ -51720,7 +51831,7 @@ const JsonTraceSerializer = {
 	}
 };
 
-//#region src/util.ts
+// src/util.ts
 /**
 * Parses headers from config leaving only those that have defined values
 * @param partialHeaders
@@ -51734,7 +51845,7 @@ function validateAndNormalizeHeaders(partialHeaders) {
 	return headers;
 }
 
-//#region src/configuration/otlp-http-configuration.ts
+// src/configuration/otlp-http-configuration.ts
 function mergeHeaders(userProvidedHeaders, fallbackHeaders, defaultHeaders) {
 	return async () => {
 		const requiredHeaders = { ...await defaultHeaders() };
@@ -51773,16 +51884,41 @@ function getHttpConfigurationDefaults(requiredHeaders, signalResourcePath) {
 	};
 }
 
-//#region src/platform/node/configuration/otlp-node-http-configuration.ts
+// src/platform/node/configuration/otlp-node-http-configuration.ts
+function getEnvProxyAgentOptions() {
+	if (!process.env.HTTP_PROXY && !process.env.http_proxy && !process.env.HTTPS_PROXY && !process.env.https_proxy) return;
+	return { proxyEnv: {
+		HTTP_PROXY: process.env.HTTP_PROXY,
+		HTTPS_PROXY: process.env.HTTPS_PROXY,
+		NO_PROXY: process.env.NO_PROXY,
+		http_proxy: process.env.http_proxy,
+		https_proxy: process.env.https_proxy,
+		no_proxy: process.env.no_proxy
+	} };
+}
 function httpAgentFactoryFromOptions(options) {
+	/**
+	* Node's native `proxyEnv` agent option is available from Node.js 22.21.0
+	* and 24.5.0. Earlier supported Node.js versions keep the option in the
+	* agent configuration but do not apply environment proxies to requests.
+	* Applications that need proxying on those versions should provide an
+	* agent factory with an explicit proxy implementation.
+	*/
 	return async (protocol) => {
 		const isInsecure = protocol === "http:";
 		const { Agent } = await (isInsecure ? import('http') : import('https'));
+		const envProxyAgentOptions = getEnvProxyAgentOptions();
 		if (isInsecure) {
 			const { ca, cert, key, ...insecureOptions } = options;
-			return new Agent(insecureOptions);
+			return new Agent({
+				...envProxyAgentOptions,
+				...insecureOptions
+			});
 		}
-		return new Agent(options);
+		return new Agent({
+			...envProxyAgentOptions,
+			...options
+		});
 	};
 }
 /**
@@ -51804,7 +51940,7 @@ function getNodeHttpConfigurationDefaults(requiredHeaders, signalResourcePath) {
 	};
 }
 
-//#region src/is-export-retryable.ts
+// src/is-export-retryable.ts
 function isExportHTTPErrorRetryable(statusCode) {
 	return statusCode === 429 || statusCode === 502 || statusCode === 503 || statusCode === 504;
 }
@@ -51817,7 +51953,7 @@ function parseRetryAfterToMills(retryAfter) {
 	return 0;
 }
 
-//#region src/platform/node/transport/http-transport-utils.ts
+// src/platform/node/transport/http-transport-utils.ts
 const DEFAULT_USER_AGENT = `OTel-OTLP-Exporter-JavaScript/${VERSION$1}`;
 /**
 * Maximum response body size (4 MB) that the HTTP transport will read.
@@ -51941,7 +52077,7 @@ function isHttpTransportNetworkErrorRetryable(error) {
 	return false;
 }
 
-//#region src/platform/node/transport/http-exporter-transport.ts
+// src/platform/node/transport/http-exporter-transport.ts
 var HttpExporterTransport = class {
 	_utils = null;
 	_parameters;
@@ -51975,7 +52111,7 @@ function createHttpExporterTransport(parameters) {
 	return new HttpExporterTransport(parameters);
 }
 
-//#region src/retrying-transport.ts
+// src/retrying-transport.ts
 const MAX_ATTEMPTS = 5;
 const INITIAL_BACKOFF = 1e3;
 const MAX_BACKOFF = 5e3;
@@ -52033,7 +52169,7 @@ function createRetryingTransport(options) {
 	return new RetryingTransport(options.transport);
 }
 
-//#region src/platform/node/otlp-http-export-delegate.ts
+// src/platform/node/otlp-http-export-delegate.ts
 function createOtlpHttpExporterMetrics(metricsComponentType, exporterMetricsHelper, url, meterProvider) {
 	return new ExporterMetrics({
 		componentType: metricsComponentType,
@@ -52056,7 +52192,7 @@ function createOtlpHttpExportDelegate(options, serializer, metricsComponentType,
 	}, { timeout: options.timeoutMillis });
 }
 
-//#region src/configuration/shared-env-configuration.ts
+// src/configuration/shared-env-configuration.ts
 function parseAndValidateTimeoutFromEnv(timeoutEnvVar) {
 	const envTimeout = getNumberFromEnv(timeoutEnvVar);
 	if (envTimeout != null) {
@@ -52086,7 +52222,7 @@ function getSharedConfigurationFromEnvironment(signalIdentifier) {
 	};
 }
 
-//#region src/platform/node/configuration/otlp-node-http-env-configuration.ts
+// src/platform/node/configuration/otlp-node-http-env-configuration.ts
 function getStaticHeadersFromEnv(signalIdentifier) {
 	const signalSpecificRawHeaders = getStringFromEnv(`OTEL_EXPORTER_OTLP_${signalIdentifier}_HEADERS`);
 	const nonSignalSpecificRawHeaders = getStringFromEnv("OTEL_EXPORTER_OTLP_HEADERS");
@@ -52171,13 +52307,13 @@ function getNodeHttpConfigurationFromEnvironment(signalIdentifier, signalResourc
 	};
 }
 
-//#region src/configuration/convert-legacy-http-options.ts
+// src/configuration/convert-legacy-http-options.ts
 function convertLegacyHeaders(config) {
 	if (typeof config.headers === "function") return config.headers;
 	return wrapStaticHeadersInFunction(config.headers);
 }
 
-//#region src/platform/node/configuration/convert-legacy-node-http-options.ts
+// src/platform/node/configuration/convert-legacy-node-http-options.ts
 function convertLegacyAgentOptions(config) {
 	if (typeof config.httpAgentOptions === "function") return config.httpAgentOptions;
 	let legacy = config.httpAgentOptions;
@@ -52208,14 +52344,24 @@ function convertLegacyHttpOptions(config, signalIdentifier, signalResourcePath, 
 	}, getNodeHttpConfigurationFromEnvironment(signalIdentifier, signalResourcePath), getNodeHttpConfigurationDefaults(requiredHeaders, signalResourcePath));
 }
 
-//#region src/platform/node/OTLPMetricExporter.ts
+// src/semconv.ts
+/**
+* Enum value "otlp_http_json_metric_exporter" for attribute {@link ATTR_OTEL_COMPONENT_TYPE}.
+*
+* OTLP metric exporter over HTTP with JSON serialization
+*
+* @experimental This enum value is experimental and is subject to breaking changes in minor releases of `@opentelemetry/semantic-conventions`.
+*/
+const OTEL_COMPONENT_TYPE_VALUE_OTLP_HTTP_JSON_METRIC_EXPORTER = "otlp_http_json_metric_exporter";
+
+// src/platform/node/OTLPMetricExporter.ts
 /**
 * OTLP Metric Exporter for Node.js
 */
 var OTLPMetricExporter = class extends OTLPMetricExporterBase {
 	_url;
 	constructor(config) {
-		super(createOtlpHttpExportDelegate(convertLegacyHttpOptions(config ?? {}, "METRICS", "v1/metrics", { "Content-Type": "application/json" }), JsonMetricsSerializer, OTEL_COMPONENT_TYPE_VALUE_OTLP_HTTP_METRIC_EXPORTER, MetricsExporterMetricsHelper, config?.selfObsMeterProvider), config);
+		super(createOtlpHttpExportDelegate(convertLegacyHttpOptions(config ?? {}, "METRICS", "v1/metrics", { "Content-Type": "application/json" }), JsonMetricsSerializer, OTEL_COMPONENT_TYPE_VALUE_OTLP_HTTP_JSON_METRIC_EXPORTER, MetricsExporterMetricsHelper, config?.selfObsMeterProvider), config);
 		this._url = config?.url;
 	}
 	/**
@@ -52223,90 +52369,34 @@ var OTLPMetricExporter = class extends OTLPMetricExporterBase {
 	* @experimental This method is experimental and is subject to breaking changes in minor releases.
 	*/
 	setSelfObsMeterProvider(meterProvider) {
-		this.setMetrics(createOtlpHttpExporterMetrics(OTEL_COMPONENT_TYPE_VALUE_OTLP_HTTP_METRIC_EXPORTER, MetricsExporterMetricsHelper, this._url, meterProvider));
+		this.setMetrics(createOtlpHttpExporterMetrics(OTEL_COMPONENT_TYPE_VALUE_OTLP_HTTP_JSON_METRIC_EXPORTER, MetricsExporterMetricsHelper, this._url, meterProvider));
 	}
 };
 
-//#region src/semconv.ts
+// src/semconv.ts
 /**
-* Enum value "otlp_http_span_exporter" for attribute {@link ATTR_OTEL_COMPONENT_TYPE}.
+* Enum value "otlp_http_json_span_exporter" for attribute {@link ATTR_OTEL_COMPONENT_TYPE}.
 *
-* OTLP span exporter over HTTP with protobuf serialization
+* OTLP span exporter over HTTP with JSON serialization
 *
 * @experimental This enum value is experimental and is subject to breaking changes in minor releases of `@opentelemetry/semantic-conventions`.
 */
-const OTEL_COMPONENT_TYPE_VALUE_OTLP_HTTP_SPAN_EXPORTER = "otlp_http_span_exporter";
+const OTEL_COMPONENT_TYPE_VALUE_OTLP_HTTP_JSON_SPAN_EXPORTER = "otlp_http_json_span_exporter";
 
-//#region src/platform/node/OTLPTraceExporter.ts
+// src/platform/node/OTLPTraceExporter.ts
 /**
 * Collector Trace Exporter for Node
 */
 var OTLPTraceExporter = class extends OTLPExporterBase {
 	constructor(config = {}) {
-		super(createOtlpHttpExportDelegate(convertLegacyHttpOptions(config, "TRACES", "v1/traces", { "Content-Type": "application/json" }), JsonTraceSerializer, OTEL_COMPONENT_TYPE_VALUE_OTLP_HTTP_SPAN_EXPORTER, TraceExporterMetricsHelper, config.selfObsMeterProvider));
+		super(createOtlpHttpExportDelegate(convertLegacyHttpOptions(config, "TRACES", "v1/traces", { "Content-Type": "application/json" }), JsonTraceSerializer, OTEL_COMPONENT_TYPE_VALUE_OTLP_HTTP_JSON_SPAN_EXPORTER, TraceExporterMetricsHelper, config.selfObsMeterProvider));
 	}
 };
 
-//#region src/sampler/AlwaysOffSampler.ts
-/** Sampler that samples no traces. */
-var AlwaysOffSampler = class {
-	shouldSample() {
-		return { decision: 0 };
-	}
-	toString() {
-		return "AlwaysOffSampler";
-	}
-};
+// src/enums.ts
+const ExceptionEventName = "exception";
 
-//#region src/sampler/AlwaysOnSampler.ts
-/** Sampler that samples all traces. */
-var AlwaysOnSampler = class {
-	shouldSample() {
-		return { decision: 2 };
-	}
-	toString() {
-		return "AlwaysOnSampler";
-	}
-};
-
-//#region src/sampler/ParentBasedSampler.ts
-/**
-* A composite sampler that either respects the parent span's sampling decision
-* or delegates to `delegateSampler` for root spans.
-*/
-var ParentBasedSampler = class {
-	_root;
-	_remoteParentSampled;
-	_remoteParentNotSampled;
-	_localParentSampled;
-	_localParentNotSampled;
-	constructor(config) {
-		this._root = config.root;
-		if (!this._root) {
-			globalErrorHandler(/* @__PURE__ */ new Error("ParentBasedSampler must have a root sampler configured"));
-			this._root = new AlwaysOnSampler();
-		}
-		this._remoteParentSampled = config.remoteParentSampled ?? new AlwaysOnSampler();
-		this._remoteParentNotSampled = config.remoteParentNotSampled ?? new AlwaysOffSampler();
-		this._localParentSampled = config.localParentSampled ?? new AlwaysOnSampler();
-		this._localParentNotSampled = config.localParentNotSampled ?? new AlwaysOffSampler();
-	}
-	shouldSample(context, traceId, spanName, spanKind, attributes, links) {
-		const parentContext = trace.getSpanContext(context);
-		if (!parentContext || !isSpanContextValid(parentContext)) return this._root.shouldSample(context, traceId, spanName, spanKind, attributes, links);
-		if (parentContext.isRemote) {
-			if (parentContext.traceFlags & TraceFlags.SAMPLED) return this._remoteParentSampled.shouldSample(context, traceId, spanName, spanKind, attributes, links);
-			return this._remoteParentNotSampled.shouldSample(context, traceId, spanName, spanKind, attributes, links);
-		}
-		if (parentContext.traceFlags & TraceFlags.SAMPLED) return this._localParentSampled.shouldSample(context, traceId, spanName, spanKind, attributes, links);
-		return this._localParentNotSampled.shouldSample(context, traceId, spanName, spanKind, attributes, links);
-	}
-	toString() {
-		return `ParentBased{root=${this._root.toString()}, remoteParentSampled=${this._remoteParentSampled.toString()}, remoteParentNotSampled=${this._remoteParentNotSampled.toString()}, localParentSampled=${this._localParentSampled.toString()}, localParentNotSampled=${this._localParentNotSampled.toString()}}`;
-	}
-};
-
-//#region src/inspect.ts
+// src/inspect.ts
 /**
 * Well-known symbol used by Node.js `util.inspect` (and `console.*`) to
 * render an object via a custom representation. Defined as a global Symbol
@@ -52349,10 +52439,7 @@ function formatInspect(className, payload, depth, options, inspect) {
 	})}`;
 }
 
-//#region src/enums.ts
-const ExceptionEventName = "exception";
-
-//#region src/Span.ts
+// src/Span.ts
 /**
 * This class represents a span.
 */
@@ -52553,7 +52640,7 @@ var SpanImpl = class {
 	}
 	recordException(exception, time) {
 		const attributes = {};
-		if (typeof exception === "string") attributes[ATTR_EXCEPTION_MESSAGE] = exception;
+		if (typeof exception === "string" || typeof exception === "symbol") attributes[ATTR_EXCEPTION_MESSAGE] = String(exception);
 		else if (exception) {
 			if (exception.code) attributes[ATTR_EXCEPTION_TYPE] = exception.code.toString();
 			else if (exception.name) attributes[ATTR_EXCEPTION_TYPE] = exception.name;
@@ -52561,7 +52648,7 @@ var SpanImpl = class {
 			if (exception.stack) attributes[ATTR_EXCEPTION_STACKTRACE] = exception.stack;
 		}
 		if (attributes[ATTR_EXCEPTION_TYPE] || attributes[ATTR_EXCEPTION_MESSAGE]) this.addEvent(ExceptionEventName, attributes, time);
-		else diag.warn(`Failed to record an exception ${exception}`);
+		else diag.warn("Failed to record an exception", exception);
 	}
 	get duration() {
 		return this._duration;
@@ -52609,7 +52696,7 @@ var SpanImpl = class {
 	}
 };
 
-//#region src/semconv.ts
+// src/semconv.ts
 /**
 * A name uniquely identifying the instance of the OpenTelemetry component within its containing SDK instance.
 *
@@ -52705,7 +52792,7 @@ const METRIC_OTEL_SDK_SPAN_STARTED = "otel.sdk.span.started";
 */
 const OTEL_COMPONENT_TYPE_VALUE_BATCHING_SPAN_PROCESSOR = "batching_span_processor";
 
-//#region src/TracerMetrics.ts
+// src/TracerMetrics.ts
 /**
 * Generates `otel.sdk.span.*` metrics.
 * https://opentelemetry.io/docs/specs/semconv/otel/sdk-metrics/#span-metrics
@@ -52750,18 +52837,19 @@ function samplingDecisionToString(decision) {
 	}
 }
 
-//#region src/version.ts
-const VERSION = "3.1.1";
+// src/version.ts
+const VERSION = "3.2.0";
 
-//#region src/Tracer.ts
+// src/Tracer.ts
 const NO_ATTR_LIMITS = {
-	attributeCountLimit: Infinity,
-	attributeValueLengthLimit: Infinity
+	attributeCountLimit: 1e400,
+	attributeValueLengthLimit: 1e400
 };
 /**
 * This class represents a basic tracer.
 */
-var Tracer$1 = class {
+var Tracer = class {
+	_enabled;
 	_sampler;
 	_spanLimits;
 	_idGenerator;
@@ -52774,6 +52862,7 @@ var Tracer$1 = class {
 	*/
 	constructor(instrumentationScope, options) {
 		this.instrumentationScope = instrumentationScope;
+		this._enabled = options.tracerConfigurator?.(instrumentationScope)?.enabled ?? true;
 		this._sampler = options.sampler;
 		this._spanLimits = options.spanLimits;
 		this._resource = options.resource;
@@ -52789,6 +52878,10 @@ var Tracer$1 = class {
 	startSpan(name, options = {}, context$1 = context.active()) {
 		if (options.root) context$1 = trace.deleteSpan(context$1);
 		const parentSpan = trace.getSpan(context$1);
+		if (!this._enabled) {
+			const parentSpanContext = parentSpan?.spanContext();
+			return trace.wrapSpanContext(parentSpanContext && trace.isSpanContextValid(parentSpanContext) ? parentSpanContext : INVALID_SPAN_CONTEXT);
+		}
 		if (isTracingSuppressed(context$1)) {
 			diag.debug("Instrumentation suppressed, returning Noop Span");
 			return trace.wrapSpanContext(INVALID_SPAN_CONTEXT);
@@ -52877,7 +52970,33 @@ var Tracer$1 = class {
 	}
 };
 
-//#region src/MultiSpanProcessor.ts
+// src/settleAll.ts
+/**
+* Calls every function and waits until all returned promises have settled, so
+* that one failure, synchronous or asynchronous, does not cut the others short.
+*
+* Rejects with the first failure in call order. Any further failures are
+* passed to the global error handler.
+*/
+async function settleAll(fns) {
+	const results = await Promise.allSettled(fns.map(callSafely));
+	let failure;
+	for (const result of results) {
+		if (result.status === "fulfilled") continue;
+		if (failure === void 0) failure = result;
+		else globalErrorHandler(result.reason);
+	}
+	if (failure !== void 0) throw failure.reason;
+}
+function callSafely(fn) {
+	try {
+		return fn();
+	} catch (err) {
+		return Promise.reject(err);
+	}
+}
+
+// src/MultiSpanProcessor.ts
 /**
 * Implementation of the {@link SpanProcessor} that simply forwards all
 * received events to a list of {@link SpanProcessor}s.
@@ -52888,15 +53007,8 @@ var MultiSpanProcessor = class {
 		this._spanProcessors = spanProcessors;
 	}
 	forceFlush() {
-		const promises = [];
-		for (const spanProcessor of this._spanProcessors) promises.push(spanProcessor.forceFlush());
-		return new Promise((resolve) => {
-			Promise.all(promises).then(() => {
-				resolve();
-			}).catch((error) => {
-				globalErrorHandler(error || /* @__PURE__ */ new Error("MultiSpanProcessor: forceFlush failed"));
-				resolve();
-			});
+		return settleAll(this._spanProcessors.map((spanProcessor) => () => spanProcessor.forceFlush())).catch((error) => {
+			globalErrorHandler(error || /* @__PURE__ */ new Error("MultiSpanProcessor: forceFlush failed"));
 		});
 	}
 	onStart(span, context) {
@@ -52909,17 +53021,70 @@ var MultiSpanProcessor = class {
 		for (const spanProcessor of this._spanProcessors) spanProcessor.onEnd(span);
 	}
 	shutdown() {
-		const promises = [];
-		for (const spanProcessor of this._spanProcessors) promises.push(spanProcessor.shutdown());
-		return new Promise((resolve, reject) => {
-			Promise.all(promises).then(() => {
-				resolve();
-			}, reject);
-		});
+		return settleAll(this._spanProcessors.map((spanProcessor) => () => spanProcessor.shutdown()));
 	}
 };
 
-//#region src/export/SpanProcessorMetrics.ts
+// src/sampler/AlwaysOffSampler.ts
+/** Sampler that samples no traces. */
+var AlwaysOffSampler = class {
+	shouldSample() {
+		return { decision: 0 };
+	}
+	toString() {
+		return "AlwaysOffSampler";
+	}
+};
+
+// src/sampler/AlwaysOnSampler.ts
+/** Sampler that samples all traces. */
+var AlwaysOnSampler = class {
+	shouldSample() {
+		return { decision: 2 };
+	}
+	toString() {
+		return "AlwaysOnSampler";
+	}
+};
+
+// src/sampler/ParentBasedSampler.ts
+/**
+* A composite sampler that either respects the parent span's sampling decision
+* or delegates to `delegateSampler` for root spans.
+*/
+var ParentBasedSampler = class {
+	_root;
+	_remoteParentSampled;
+	_remoteParentNotSampled;
+	_localParentSampled;
+	_localParentNotSampled;
+	constructor(config) {
+		this._root = config.root;
+		if (!this._root) {
+			globalErrorHandler(/* @__PURE__ */ new Error("ParentBasedSampler must have a root sampler configured"));
+			this._root = new AlwaysOnSampler();
+		}
+		this._remoteParentSampled = config.remoteParentSampled ?? new AlwaysOnSampler();
+		this._remoteParentNotSampled = config.remoteParentNotSampled ?? new AlwaysOffSampler();
+		this._localParentSampled = config.localParentSampled ?? new AlwaysOnSampler();
+		this._localParentNotSampled = config.localParentNotSampled ?? new AlwaysOffSampler();
+	}
+	shouldSample(context, traceId, spanName, spanKind, attributes, links) {
+		const parentContext = trace.getSpanContext(context);
+		if (!parentContext || !isSpanContextValid(parentContext)) return this._root.shouldSample(context, traceId, spanName, spanKind, attributes, links);
+		if (parentContext.isRemote) {
+			if (parentContext.traceFlags & TraceFlags.SAMPLED) return this._remoteParentSampled.shouldSample(context, traceId, spanName, spanKind, attributes, links);
+			return this._remoteParentNotSampled.shouldSample(context, traceId, spanName, spanKind, attributes, links);
+		}
+		if (parentContext.traceFlags & TraceFlags.SAMPLED) return this._localParentSampled.shouldSample(context, traceId, spanName, spanKind, attributes, links);
+		return this._localParentNotSampled.shouldSample(context, traceId, spanName, spanKind, attributes, links);
+	}
+	toString() {
+		return `ParentBased{root=${this._root.toString()}, remoteParentSampled=${this._remoteParentSampled.toString()}, remoteParentNotSampled=${this._remoteParentNotSampled.toString()}, localParentSampled=${this._localParentSampled.toString()}, localParentNotSampled=${this._localParentNotSampled.toString()}}`;
+	}
+};
+
+// src/export/SpanProcessorMetrics.ts
 const componentCounter = /* @__PURE__ */ new Map();
 var SpanProcessorMetrics = class {
 	processedSpans;
@@ -52975,7 +53140,7 @@ var SpanProcessorMetrics = class {
 	}
 };
 
-//#region src/export/BatchSpanProcessorBase.ts
+// src/export/BatchSpanProcessorBase.ts
 /**
 * Implementation of the {@link SpanProcessor} that batches spans exported by
 * the SDK then pushes them to the exporter pipeline.
@@ -53053,14 +53218,10 @@ var BatchSpanProcessorBase = class {
 	* for all other cases _flush should be used
 	* */
 	_flushAll() {
-		return new Promise((resolve, reject) => {
-			const promises = [];
-			const count = Math.ceil(this._finishedSpans.length / this._maxExportBatchSize);
-			for (let i = 0, j = count; i < j; i++) promises.push(this._flushOneBatch());
-			Promise.all(promises).then(() => {
-				resolve();
-			}).catch(reject);
-		});
+		const count = Math.ceil(this._finishedSpans.length / this._maxExportBatchSize);
+		const flushes = [];
+		for (let i = 0; i < count; i++) flushes.push(() => this._flushOneBatch());
+		return settleAll(flushes);
 	}
 	_flushOneBatch() {
 		this._clearTimer();
@@ -53129,12 +53290,12 @@ function unrefTimer(timer) {
 	if (typeof handle !== "number") handle.unref?.();
 }
 
-//#region src/platform/node/export/BatchSpanProcessor.ts
+// src/platform/node/export/BatchSpanProcessor.ts
 var BatchSpanProcessor = class extends BatchSpanProcessorBase {
 	onShutdown() {}
 };
 
-//#region src/platform/node/RandomIdGenerator.ts
+// src/platform/node/RandomIdGenerator.ts
 const SPAN_ID_BYTES = 8;
 const TRACE_ID_BYTES = 16;
 var RandomIdGenerator = class {
@@ -53143,29 +53304,34 @@ var RandomIdGenerator = class {
 	* characters corresponding to 128 bits.
 	*/
 	generateTraceId() {
-		return generateId(TRACE_ID_BYTES);
+		return generateId(TRACE_ID_VIEW);
 	}
 	/**
 	* Returns a random 8-byte span ID formatted/encoded as a 16 lowercase hex
 	* characters corresponding to 64 bits.
 	*/
 	generateSpanId() {
-		return generateId(SPAN_ID_BYTES);
+		return generateId(SPAN_ID_VIEW);
 	}
 };
-const SHARED_BUFFER = Buffer.allocUnsafe(TRACE_ID_BYTES);
-function generateId(bytes) {
-	for (let i = 0; i < bytes / 4; i++) SHARED_BUFFER.writeUInt32BE(Math.random() * 2 ** 32 >>> 0, i * 4);
-	for (let i = 0; i < bytes; i++) if (SHARED_BUFFER[i] > 0) break;
-	else if (i === bytes - 1) SHARED_BUFFER[bytes - 1] = 1;
-	return SHARED_BUFFER.toString("hex", 0, bytes);
+const SHARED_WORDS = new Uint32Array(TRACE_ID_BYTES / 4);
+const SHARED_BUFFER = Buffer.from(SHARED_WORDS.buffer);
+const TRACE_ID_VIEW = new Uint8Array(SHARED_WORDS.buffer, 0, TRACE_ID_BYTES);
+const SPAN_ID_VIEW = new Uint8Array(SHARED_WORDS.buffer, 0, SPAN_ID_BYTES);
+const HAS_TO_HEX = typeof TRACE_ID_VIEW.toHex === "function";
+function generateId(view) {
+	const bytes = view.length;
+	let anyNonZero = 0;
+	for (let i = 0; i < bytes / 4; i++) anyNonZero |= SHARED_WORDS[i] = Math.random() * 2 ** 32 >>> 0;
+	if (anyNonZero === 0) view[bytes - 1] = 1;
+	return HAS_TO_HEX ? view.toHex() : SHARED_BUFFER.toString("hex", 0, bytes);
 }
 
-//#region src/TracerProvider.ts
+// src/TracerProvider.ts
 /**
 * This class represents a basic tracer provider which platform libraries can extend
 */
-var TracerProvider$1 = class {
+var TracerProvider = class {
 	_resource;
 	_activeSpanProcessor;
 	_tracerOptions;
@@ -53175,11 +53341,12 @@ var TracerProvider$1 = class {
 		const spanProcessors = options.spanProcessors ?? [];
 		this._activeSpanProcessor = new MultiSpanProcessor(spanProcessors);
 		this._tracerOptions = {
+			tracerConfigurator: options.tracerConfigurator,
 			resource: this._resource,
 			sampler: options.sampler ?? new ParentBasedSampler({ root: new AlwaysOnSampler() }),
 			spanLimits: {
 				attributeCountLimit: options.spanLimits?.attributeCountLimit ?? 128,
-				attributeValueLengthLimit: options.spanLimits?.attributeValueLengthLimit ?? Infinity,
+				attributeValueLengthLimit: options.spanLimits?.attributeValueLengthLimit ?? 1e400,
 				eventCountLimit: options.spanLimits?.eventCountLimit ?? 128,
 				linkCountLimit: options.spanLimits?.linkCountLimit ?? 128,
 				attributePerEventCountLimit: options.spanLimits?.attributePerEventCountLimit ?? 128,
@@ -53194,7 +53361,7 @@ var TracerProvider$1 = class {
 	}
 	getTracer(name, version, options) {
 		const key = `${name}@${version || ""}:${options?.schemaUrl || ""}`;
-		if (!this._tracers.has(key)) this._tracers.set(key, new Tracer$1({
+		if (!this._tracers.has(key)) this._tracers.set(key, new Tracer({
 			name,
 			version,
 			schemaUrl: options?.schemaUrl
@@ -53317,7 +53484,7 @@ function createMeterProvider(config) {
     // interval so the periodic timer never fires before that.
     exportIntervalMillis: 36e5
   });
-  const meterProvider = new MeterProvider$1({
+  const meterProvider = new MeterProvider({
     resource,
     readers: [metricReader]
   });
@@ -53406,7 +53573,7 @@ function createTracerProvider(config, idGenerator) {
   const exporter = new OTLPTraceExporter({
     url: `http://${COLLECTOR_HTTP_ENDPOINT}/v1/traces`
   });
-  const tracerProvider = new TracerProvider$1({
+  const tracerProvider = new TracerProvider({
     resource,
     spanProcessors: [new BatchSpanProcessor({ exporter })],
     ...idGenerator ? { idGenerator } : {}
