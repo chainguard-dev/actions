@@ -27,6 +27,13 @@ inputs:
     required: false
     default: 1.30.7
 
+  istio-hub:
+    description: |
+      The registry to pull Istio images from. Defaults to Docker Hub because
+      registry.istio.io refuses anonymous pulls (403).
+    required: false
+    default: docker.io/istio
+
   enable-auto-injection:
     description: |
       Whether to enable sidecar injection by default
@@ -77,6 +84,7 @@ runs:
       id: knative
       env:
         INPUTS_ISTIO_VERSION: ${{ inputs.istio-version }}
+        INPUTS_ISTIO_HUB: ${{ inputs.istio-hub }}
         INPUTS_CLUSTER_DOMAIN: ${{ inputs.cluster-domain }}
         INPUTS_ENABLE_AUTO_INJECTION: ${{ inputs.enable-auto-injection }}
         INPUTS_VERSION: ${{ inputs.version }}
@@ -123,6 +131,7 @@ runs:
         apiVersion: install.istio.io/v1alpha1
         kind: IstioOperator
         spec:
+          hub: ${INPUTS_ISTIO_HUB}
           # Test with the distroless images.
           tag: ${INPUTS_ISTIO_VERSION}-distroless
           values:
