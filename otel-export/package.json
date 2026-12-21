@@ -33,7 +33,7 @@
   },
   "devDependencies": {
     "@rollup/plugin-commonjs": "^29.0.3",
-    "@rollup/plugin-node-resolve": "^16.0.3",
+    "@rollup/plugin-node-resolve": "^16.1.0",
     "@types/node": "^26.6.11",
     "esbuild": "^0.28.2",
     "eslint": "^10.16.0",
