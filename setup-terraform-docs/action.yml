@@ -100,7 +100,10 @@ runs:
         fi
         case "${terraform_docs_filename}" in
           *.zip)
-            unzip -o "${terraform_docs_filename}"
+            # Only Windows assets are zips. Git Bash on the Windows runners no
+            # longer has unzip, and its GNU tar can't read zips, so call the
+            # bsdtar that ships with Windows by its full path.
+            "${SYSTEMROOT}/System32/tar.exe" -xf "${terraform_docs_filename}"
             ;;
           *)
             tar -xzf ${terraform_docs_filename} --strip-components=0
